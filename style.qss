@@ -1,0 +1,232 @@
+/* ── Base ─────────────────────────────────────────────── */
+* {
+    font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+    font-size: 13px;
+
+}
+
+/* ── Sidebar / Tree ───────────────────────────────────── */
+QTreeWidget {
+
+    border: none;
+    padding: 8px 4px;
+    /* outline: none; */
+}
+
+QTreeWidget::item {
+    height: 30px;
+    padding-left: 4px;
+    border-radius: 8px;
+    margin: 1px 4px;
+}
+
+QTreeWidget::item:hover {
+    background-color: $surface_hover;
+}
+
+QTreeWidget::item:selected {
+    color: $text_secondary;
+}
+
+QTreeWidget::branch:selected {
+    background: transparent;
+}
+
+/* ── Grid / List ──────────────────────────────────────── */
+QListWidget {
+    border: none;
+    padding: 4px;
+    outline: none;
+}
+
+QListWidget::item {
+    border-radius: 8px;
+    margin: 4px;
+    font-size: 11px;
+}
+
+/* ── Search bar ───────────────────────────────────────── */
+QLineEdit {
+    border: 1px solid $border_base;
+    border-radius: 8px;
+    padding: 4px 4px;
+}
+
+QLineEdit:focus {
+    border: 1px solid $accent;
+}
+
+QLineEdit:hover {
+    border: 1px solid $border_base;
+}
+
+/* ── Buttons ──────────────────────────────────────────── */
+QPushButton, QToolButton {
+    border: 1px solid $border_base;
+    border-radius: 8px;
+    padding: 4px 4px;
+    font-weight: 500;
+}
+
+QPushButton:hover, QToolButton:hover {
+    background-color: $surface_hover;
+    border-color: $border_base;
+}
+
+QPushButton:pressed, QToolButton:pressed {
+    background-color: $surface;
+    border-color: $accent;
+}
+
+QPushButton:focus, QToolButton:focus {
+    border: 1px solid $accent;
+}
+
+/* Primary action button — apply via setObjectName("primary") */
+QPushButton#primary, QToolButton#primary {
+    border: none;
+}
+
+/* ── Progress bars ────────────────────────────────────── */
+QProgressBar {
+    border: none;
+    border-radius: 4px;
+    height: 4px;
+    text-align: center;
+    font-size: 11px;
+}
+
+QProgressBar::chunk {
+    background-color: $accent;
+    border-radius: 4px;
+}
+
+/* ── Status bar ───────────────────────────────────────── */
+QStatusBar {
+    border-top: 1px solid $border_base;
+    font-size: 11px;
+    padding: 2px 8px;
+}
+
+/* ── Splitter ─────────────────────────────────────────── */
+QSplitter::handle {
+
+    width: 1px;
+}
+
+/* ── Scrollbars ───────────────────────────────────────── */
+QScrollBar:vertical {
+    background: transparent;
+    width: 8px;
+    margin: 0 0 0 2px;
+}
+
+QScrollBar::handle:vertical {
+    background: $surface;
+    border-radius: 4px;
+    min-height: 40px;
+}
+
+QScrollBar::handle:vertical:hover {
+    background: $surface_hover;
+}
+
+QScrollBar::add-line:vertical,
+QScrollBar::sub-line:vertical {
+    height: 0;
+}
+
+QScrollBar:horizontal {
+    background: transparent;
+    height: 8px;
+    margin: 2px 0 0 0;
+}
+
+QScrollBar::handle:horizontal {
+    background: $surface;
+    border-radius: 4px;
+    min-width: 40px;
+}
+
+QScrollBar::handle:horizontal:hover {
+    background: $surface_hover;
+}
+
+QScrollBar::add-line:horizontal,
+QScrollBar::sub-line:horizontal {
+    width: 0;
+}
+
+/* ── Menus ────────────────────────────────────────────── */
+QMenu {
+    border: 1px solid $border_base;
+}
+
+QMenu::item {
+    padding: 4px;
+    margin: 4px;
+}
+
+QMenu::item:selected {
+    background-color: $surface_hover;
+}
+
+QMenu::separator {
+    height: 1px;
+    background: $surface_hover;
+    margin: 4px 10px;
+}
+
+QToolTip {
+    border: 1px solid $border_base;
+
+    padding: 2px 4px;
+    font-size: 12px;
+}
+
+QSpinBox {
+    padding: 2px;
+}
+
+/* ── Combo boxes ─────────────────────────────────────── */
+QComboBox {
+
+    border: 1px solid $border_base;
+    border-radius: 8px;
+    padding: 4px 4px;
+
+    font-weight: 500;
+}
+
+QComboBox::drop-down {
+    subcontrol-origin: padding;
+    subcontrol-position: top right;
+    width: 20px;
+    border-radius: 8px;
+}
+
+QComboBox::down-arrow {
+    image: url(:/icons/caret-down.svg);
+    width: 12px;
+    height: 12px;
+}
+
+QGroupBox {
+    border: 1px solid $border_base;
+    border-radius: 8px;
+    margin-top: 8px;
+    padding: 8px;
+}
+
+QListWidget::item {
+    border-radius: 12px;
+    padding: 6px;
+}
+
+QListWidget::item:hover {
+    background: $surface_hover;
+}
+
+QListWidget::item:selected {
+    background: $bg;
+}

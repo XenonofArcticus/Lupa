@@ -1,0 +1,15 @@
+name: Lupa
+channels:
+  - defaults
+dependencies:
+  - pip:
+    - pyside6
+    - lancedb
+    - scikit-learn
+    - onnxruntime-directml # For Windows acceleration
+    # - onnxruntime-gpu # For CUDA acceleration
+    - tokenizers
+    - insightface
+    - darkdetect
+    - send2trash
+    - nuitka

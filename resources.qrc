@@ -1,0 +1,19 @@
+<!DOCTYPE RCC><RCC version="1.0">
+<qresource>
+    <file>translations/es.qm</file>
+    <file>translations/en.qm</file>
+    <file>translations/qtbase_es.qm</file>
+    <file>translations/qtbase_en.qm</file>
+    <file>style.qss</file>
+
+    <file>icons/pencil.svg</file>
+    <file>icons/folder-open.svg</file>
+    <file>icons/trash-bin.svg</file>
+    <file>icons/eraser.svg</file>
+    <file>icons/arrow-left.svg</file>
+    <file>icons/gear.svg</file>
+    <file>icons/folder-plus.svg</file>
+    <file>icons/persons.svg</file>
+    <file>icons/caret-down.svg</file>
+</qresource>
+</RCC>

@@ -1,0 +1,15 @@
+/__pycache__/*
+/.lancedb/*
+/test/*
+/ToDos.md
+/Untitled-1.txt
+/image_paths.txt
+/main.dist/*
+/models/*
+/update_image_table.py
+*.xcf
+*.exe
+*/__pycache__/*
+/bin/*
+/icons/*
+*.iss
