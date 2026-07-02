@@ -23,8 +23,6 @@ from threads.thumbnails import ThumbnailLoader, make_placeholder_icon
 
 import resources_rc
 
-# ── GalleryApp ─────────────────────────────────────────────────────────────────
-
 @dataclass
 class ImageEntry:
     path: str
@@ -103,6 +101,10 @@ class GalleryApp(QMainWindow):
         supported = {"es", "en"}
         if lang not in supported:
             lang = "en"     # fallback to English
+
+        # A little bit redundant, but ensures that the language 
+        # is saved in settings if it was not already set
+        self.settings.setValue("language", lang)
 
         self.application.removeTranslator(self.base_translator)
         self.application.removeTranslator(self.ui_translator)
@@ -276,7 +278,7 @@ class GalleryApp(QMainWindow):
         self.scan_progress_bar.setMaximum(0)
         self.scan_progress_bar.setValue(0)
         self.scan_progress_bar.setVisible(True)
-        self.ui.status_bar.showMessage("Scanning folder…")
+        self.ui.status_bar.showMessage(self.tr("Scanning folder..."))
 
         self.scanner_thread = ScannerThread(root_path)
         self.scanner_thread.folder_found.connect(self.on_folder_found)
@@ -522,7 +524,7 @@ class GalleryApp(QMainWindow):
     def open_face_manager(self):
         from FaceManagerDialog import FaceManagerDialog
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        dialog = FaceManagerDialog(self.db, self.settings, parent=self)
+        dialog = FaceManagerDialog(self.db, self.settings, valid_paths=set(self.path_to_entry.keys()), parent=self)
         dialog.people_changed.connect(self.refresh_people_tree)
         dialog.people_changed.connect(self.refresh_grid)
         dialog.exec()

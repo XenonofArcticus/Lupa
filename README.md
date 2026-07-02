@@ -14,10 +14,25 @@ Lupa is an open source image gallery for Windows and Linux with a focus on natur
 
 ## Downloads
 
+You can download and install the program directly from the [Releases page](https://github.com/lucasolip/Lupa/releases/latest), or [build it from source](#building-from-source). 
+
 ## Building from source
 
-``` git
-git clone 
+```bash
+git clone https://github.com/lucasolip/Lupa.git
+cd Lupa
+conda create --file environment.yaml
+conda activate Lupa
+nuitka main.py
+```
+
+### Compiling SigLip2
+
+To compile the semantic encoder model you will first need to install ```torch``` and ```transformers``` libraries to download the model from HuggingFace. Then, we will convert it to ONNX format for deployment. You will need to install  ```optimum```, ```onnxruntime``` and then run the included command line tool to convert the model from torch to ONNX:
+
+```bash
+conda install torch transformers onnxruntime optimum
+optimum-cli export onnx --model google/siglip2-base-patch16-224 models/
 ```
 
 ## Future work

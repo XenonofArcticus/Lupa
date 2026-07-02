@@ -39,18 +39,20 @@ class VectorDatabase:
         self.cluster_cache: dict[str, list[str]] | None = None
         self.cluster_cache_key: tuple | None = None
     
-    def get_clustered_faces(self, distance_threshold: float = 0.5, min_samples: int = 2):
-        # Memoization optimization
-        cache_key = (distance_threshold, min_samples, self.face_table.version)
+    def get_clustered_faces(self, distance_threshold: float = 0.5, min_samples: int = 2, valid_paths: frozenset = None):
+        cache_key = (distance_threshold, min_samples, self.face_table.version, valid_paths)
         if self.cluster_cache is not None and self.cluster_cache_key == cache_key:
             return self.cluster_cache
 
         arrow_table = (
             self.face_table.search()
-            .select(["face_id", "vector", "person_name"])
+            .select(["face_id", "vector", "person_name", "image_path"])
             .where("bbox != '[]'")
             .to_arrow()
         )
+        if valid_paths is not None:
+            mask = [p in valid_paths for p in arrow_table["image_path"].to_pylist()]
+            arrow_table = arrow_table.filter(mask)
         if arrow_table.num_rows == 0:
             return {}
 

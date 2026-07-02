@@ -1,15 +1,19 @@
 name: Lupa
 channels:
   - defaults
+  - conda-forge
+  - https://repo.anaconda.com/pkgs/main
+  - https://repo.anaconda.com/pkgs/r
+  - https://repo.anaconda.com/pkgs/msys2
 dependencies:
-  - pip:
-    - pyside6
-    - lancedb
-    - scikit-learn
-    - onnxruntime-directml # For Windows acceleration
-    # - onnxruntime-gpu # For CUDA acceleration
-    - tokenizers
-    - insightface
-    - darkdetect
-    - send2trash
-    - nuitka
+  - onnxruntime-directml # For Windows acceleration
+  - pyside6
+  - lancedb
+  - scikit-learn
+  - darkdetect
+  - send2trash
+  - tokenizers
+  - onnx
+  # - onnxruntime-gpu # For Linux
+  - insightface
+  - nuitka

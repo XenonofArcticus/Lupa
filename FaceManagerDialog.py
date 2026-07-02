@@ -18,9 +18,10 @@ import resources_rc
 class FaceManagerDialog(QDialog):
     people_changed = Signal()   # emitted after any name change
 
-    def __init__(self, db : VectorDatabase, settings : QSettings, parent=None):
+    def __init__(self, db : VectorDatabase, settings : QSettings, valid_paths=None, parent=None):
         super().__init__(parent)
         self.placeholder_icon: QIcon = make_placeholder_icon()
+        self.valid_paths = frozenset(valid_paths) if valid_paths is not None else None
         self.ui = Ui_FaceManagerDialog()
         self.ui.setupUi(self)
         self.db : VectorDatabase = db
@@ -114,7 +115,7 @@ class FaceManagerDialog(QDialog):
         return self.remap(slider_value, 0, 99, 0.3, 0.7)
 
     def load_faces(self):
-        self.clusters = self.db.get_clustered_faces(self.get_distance_threshold(), 2)
+        self.clusters = self.db.get_clustered_faces(self.get_distance_threshold(), 2, self.valid_paths)
         if len(self.clusters) == 0: 
             return
 
@@ -299,10 +300,12 @@ class FaceManagerDialog(QDialog):
         menu.move(self.ui.face_list.mapToGlobal(point))
         menu.show()
 
-    def show_grouped_faces(self, item: QListWidgetItem):
+    def show_grouped_faces(self, item):
         self.face_group_widget.clear_list()
         name = item.text().lower()
         faces = self.db.get_faces_from_cluster(item.data(FaceIconRoles.ClusterIdRole)) if name in ("", "?") else self.db.get_faces_from_name(name)
+        if self.valid_paths is not None:
+            faces = [f for f in faces if f["image_path"] in self.valid_paths]
         self.face_group_widget.add_faces(faces)
         self.hide_groups()
         
