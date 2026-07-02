@@ -35,6 +35,7 @@ class IndexingThread(QThread):
     def preprocess_image(self, path : str) -> np.ndarray:
         try:
             with Image.open(path) as img:
+                img.draft("RGB", (224, 224))
                 # 1. Resize using Bilinear interpolation (SigLIP 2 default standard)
                 img = img.convert("RGB").resize((224, 224), Image.Resampling.BILINEAR)
                 img_np = np.array(img, dtype=np.float32)

@@ -48,6 +48,7 @@ class FaceIndexingThread(QThread):
                 try:
                     with Image.open(str(path)) as img:
                         original_width, original_height = img.size
+                        img.draft("RGB", self.detection_size)
                         # InsightFace expects a BGR numpy array (OpenCV convention).
                         img = img.convert("RGB").resize(self.detection_size)
                         img_bgr = np.array(img)[:, :, ::-1][:, :, :3] # Convert RGB to BGR and ensure 3 channels
