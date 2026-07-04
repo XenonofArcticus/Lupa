@@ -1,4 +1,3 @@
-# nuitka-project: --msvc=latest
 # nuitka-project: --standalone
 # nuitka-project: --windows-console-mode=disable
 # nuitka-project: --windows-icon-from-ico=icon.png
@@ -11,6 +10,8 @@
 # nuitka-project: --output-filename=Lupa
 # nuitka-project: --product-name=Lupa
 # nuitka-project: --product-version=1.0
+# nuitka-project-if: sys.platform == "win32":
+#    nuitka-project: --msvc=latest
 
 from PySide6.QtWidgets import QApplication, QSplashScreen
 from PySide6.QtCore import QSettings, Qt

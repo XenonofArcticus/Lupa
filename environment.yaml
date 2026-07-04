@@ -6,14 +6,16 @@ channels:
   - https://repo.anaconda.com/pkgs/r
   - https://repo.anaconda.com/pkgs/msys2
 dependencies:
-  - onnxruntime-directml # For Windows acceleration
+  # - onnxruntime-directml # For Windows acceleration
+  - pip
   - pyside6
   - lancedb
   - scikit-learn
   - darkdetect
   - send2trash
   - tokenizers
-  - onnx
-  # - onnxruntime-gpu # For Linux
   - insightface
   - nuitka
+  - pip:
+    - onnxruntime-gpu # For Linux
+    - onnx
