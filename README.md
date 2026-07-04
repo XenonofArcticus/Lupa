@@ -14,9 +14,16 @@ Lupa is an open source image gallery for Windows and Linux with a focus on natur
 
 ## Downloads
 
-You can download and install the program directly from the [Releases page](https://github.com/lucasolip/Lupa/releases/latest), or [build it from source](#building-from-source). 
+You can download and install the program directly from the links below:
+- [Windows x64 Installer (.exe)](https://github.com/lucasolip/Lupa/releases/download/untagged-53d90132d2a0f6c14924/Lupa-Windows-x64-Setup.zip)
+- [Windows x64 Portable (.zip)](https://github.com/lucasolip/Lupa/releases/download/untagged-53d90132d2a0f6c14924/Lupa_Windows_x64_Portable.exe)
+- [Linux x64 Portable (.zip)]()
+
+You can also visit the [Releases page](https://github.com/lucasolip/Lupa/releases/latest) or [build it from source](#building-from-source). 
 
 ## Building from source
+
+To build the binaries from source, we will use [conda](https://www.anaconda.com/download). Install Anaconda or Miniconda if you haven't yet, open a conda prompt and run the following commands:
 
 ```bash
 git clone https://github.com/lucasolip/Lupa.git
@@ -28,11 +35,22 @@ nuitka main.py
 
 ### Compiling SigLip2
 
-To compile the semantic encoder model you will first need to install ```torch``` and ```transformers``` libraries to download the model from HuggingFace. Then, we will convert it to ONNX format for deployment. You will need to install  ```optimum```, ```onnxruntime``` and then run the included command line tool to convert the model from torch to ONNX:
+To compile the semantic encoder model you will first need to install ```torch``` and ```transformers``` libraries to download the model from HuggingFace. Then, we will convert it to ONNX format for deployment. Install  ```optimum```, ```onnxruntime``` and then run the included command line tool to convert the model from torch to ONNX:
 
 ```bash
 conda install torch transformers onnxruntime optimum
 optimum-cli export onnx --model google/siglip2-base-patch16-224 models/
 ```
 
+The ONNX model, along with the tokenizer and config files will be generated under the models folder.
+
 ## Future work
+
+### Features
+- [ ] Implement search by metadata (by filename, date, location...)
+- [ ] Find repeated photos
+- [ ] Move photos between folders
+### Optimization
+- [ ] Remove insightface dependency
+- [ ] Parallelize disk image loading while encoding
+- [ ] Implement paging and lazy loading for huge folders
