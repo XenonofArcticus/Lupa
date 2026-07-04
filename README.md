@@ -50,6 +50,7 @@ The ONNX model, along with the tokenizer and config files will be generated unde
 - [ ] Implement search by metadata (by filename, date, location...)
 - [ ] Find repeated photos
 - [ ] Move photos between folders
+- [ ] Allow the user to use different encoding models
 ### Optimization
 - [ ] Remove insightface dependency
 - [ ] Parallelize disk image loading while encoding
