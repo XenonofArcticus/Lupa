@@ -42,10 +42,20 @@ python -m venv Lupa_env
 cd ./Lupa_env/Scripts
 activate
 pip install -r requirements.txt
+pip install --force-reinstall onnxruntime-directml
 nuitka main.py
 ```
 
-**_Note_**: If building for Linux change the onnxruntime library in _environment.yaml_ from directml to the version that better suits your hardware.
+Or for Linux:
+```bash
+python -m venv Lupa_env
+source ./Lupa_env/bin/activate
+pip install -r requirements.txt
+pip install --force-reinstall onnxruntime-gpu
+nuitka main.py
+```
+
+**_Note_**: If building for Linux change the ```onnxruntime``` library in _environment.yaml_ from directml to the version that better suits your hardware. DirectML is an acceleration library for Windows DirectX only and ```onnxruntime-gpu``` depends on the availability of a CUDA GPU.
 
 ### Compiling SigLip2
 
