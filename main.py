@@ -1,5 +1,5 @@
 # nuitka-project: --standalone
-### nuitka-project: --windows-console-mode=disable
+# nuitka-project: --windows-console-mode=disable
 # nuitka-project: --windows-icon-from-ico=icon.png
 # nuitka-project: --enable-plugin=pyside6
 # nuitka-project: --include-package-data=onnxruntime
