@@ -1,9 +1,10 @@
 # nuitka-project: --standalone
-# nuitka-project: --windows-console-mode=disable
+### nuitka-project: --windows-console-mode=disable
 # nuitka-project: --windows-icon-from-ico=icon.png
 # nuitka-project: --enable-plugin=pyside6
 # nuitka-project: --include-package-data=onnxruntime
 # nuitka-project: --include-package-data=insightface
+# nuitka-project: --include-package=scipy._external.array_api_compat
 # nuitka-project: --noinclude-custom-mode=insightface:warning
 # nuitka-project: --deployment
 # nuitka-project: --output-dir=bin

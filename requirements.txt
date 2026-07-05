@@ -1,0 +1,11 @@
+onnxruntime-directml
+pip
+pyside6
+lancedb
+scipy
+darkdetect
+send2trash
+tokenizers
+insightface
+nuitka
+onnx

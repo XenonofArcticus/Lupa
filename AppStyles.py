@@ -43,7 +43,7 @@ LIGHT = {
 }
 
 def get_theme(settings : QSettings):
-    theme_value = settings.value("theme", None)
+    theme_value = settings.value("theme", None, type=str)
     if not theme_value:
         if darkdetect.isDark():
             return DARK

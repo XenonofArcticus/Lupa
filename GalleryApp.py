@@ -38,7 +38,7 @@ class GalleryApp(QMainWindow):
 
         self.base_translator = QTranslator(self.application)
         self.ui_translator = QTranslator(self.application)
-        user_language = self.settings.value("language", None)
+        user_language = self.settings.value("language", None, type=str)
         if user_language:
             self.translate(QLocale(user_language))
         else:

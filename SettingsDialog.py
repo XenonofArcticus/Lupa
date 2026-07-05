@@ -22,7 +22,7 @@ class SettingsDialog(QDialog):
             ("English", "en"),
             ("Español", "es"),
         ]
-        current_language : str = self.settings.value("language", "en")
+        current_language : str = self.settings.value("language", "en", type=str)
 
         self.setSizeGripEnabled(False)
         layout = QVBoxLayout(self)
@@ -69,15 +69,15 @@ class SettingsDialog(QDialog):
         self.persistence_widget.layout().addWidget(self.clear_cache_button)
 
         self.result_number_label = QLabel(parent=self)
-        self.result_number_spinbox = QSpinBox(minimum=1, maximum=1000, value=self.settings.value("max_results", 20), parent=self)
+        self.result_number_spinbox = QSpinBox(minimum=1, maximum=1000, value=self.settings.value("max_results", 20, type=int), parent=self)
         self.result_number_spinbox.valueChanged.connect(lambda value: self.settings.setValue("max_results", value))
 
         self.words_per_name_label = QLabel(parent=self)
-        self.words_per_name_spinbox = QSpinBox(minimum=1, maximum=8, value=self.settings.value("max_person_name_size", 3), parent=self)
+        self.words_per_name_spinbox = QSpinBox(minimum=1, maximum=8, value=self.settings.value("max_person_name_size", 3, type=int), parent=self)
         self.words_per_name_spinbox.valueChanged.connect(lambda value: self.settings.setValue("max_person_name_size", value))
 
         self.batch_size_label = QLabel(parent=self)
-        stored_batch_size = int(log2(self.settings.value("batch_size", 4))) + 1
+        stored_batch_size = int(log2(self.settings.value("batch_size", 4, type=int))) + 1
         self.batch_size_slider = QSlider(orientation=Qt.Orientation.Horizontal, minimum=1, maximum=7, value=stored_batch_size, parent=self)
         self.batch_size_slider.setTickPosition(QSlider.TickPosition.TicksBelow)
         self.batch_size_slider.setTickInterval(1)
@@ -120,7 +120,7 @@ class SettingsDialog(QDialog):
         self.theme_combo.addItem(self.tr("Light"), userData="light")
         self.theme_combo.addItem(self.tr("Dark"), userData="dark")
         self.theme_combo.addItem(self.tr("System"), userData=None)
-        current_theme : str = self.settings.value("theme", None)
+        current_theme : str = self.settings.value("theme", None, type=str)
         self.theme_combo.setCurrentIndex(0 if current_theme == "light" else 1 if current_theme == "dark" else 2)
         self.theme_combo.blockSignals(False)
         self.icon_size_label.setText(self.tr("Icon Size:"))

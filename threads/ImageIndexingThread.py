@@ -78,7 +78,7 @@ class IndexingThread(QThread):
             return
     
         batch = []
-        batch_size = self.settings.value("batch_size", 8)
+        batch_size = self.settings.value("batch_size", 8, type=int)
 
         for i in range(0, len(new_paths), batch_size):
             if self.stopped:

@@ -68,7 +68,7 @@ class FaceManagerDialog(QDialog):
         self.remove_image_icon = themed_icon(":/icons/trash-bin.svg")
         self.clear_name_icon = themed_icon(":/icons/eraser.svg")
 
-        self.ui.grouping_slider.setValue(settings.value("grouping_intensity", 50))
+        self.ui.grouping_slider.setValue(settings.value("grouping_intensity", 50, type=int))
         self.ui.grouping_slider.valueChanged.connect(lambda _: self.grouping_slider_timer.start())
         self.grouping_slider_timer = QTimer(self, singleShot=True, interval=200)
         self.grouping_slider_timer.timeout.connect(self.on_grouping_slider_changed)

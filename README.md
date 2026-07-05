@@ -33,6 +33,20 @@ conda activate Lupa
 nuitka main.py
 ```
 
+An executable file will be generated under _/bin/main.dist_.
+
+You can also use the venv module instead of conda if you prefer. Clone the repo like above and run:
+
+```bash
+python -m venv Lupa_env
+cd ./Lupa_env/Scripts
+activate
+pip install -r requirements.txt
+nuitka main.py
+```
+
+**_Note_**: If building for Linux change the onnxruntime library in _environment.yaml_ from directml to the version that better suits your hardware.
+
 ### Compiling SigLip2
 
 To compile the semantic encoder model you will first need to install ```torch``` and ```transformers``` libraries to download the model from HuggingFace. Then, we will convert it to ONNX format for deployment. Install  ```optimum```, ```onnxruntime``` and then run the included command line tool to convert the model from torch to ONNX:

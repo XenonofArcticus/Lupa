@@ -1,6 +1,4 @@
 
-import time
-
 import lancedb
 from lancedb.pydantic import LanceModel, Vector
 
@@ -50,11 +48,13 @@ class VectorDatabase:
             .where("bbox != '[]'")
             .to_arrow()
         )
+        
+        if arrow_table.num_rows == 0:
+            return {}
+        
         if valid_paths is not None:
             mask = [p in valid_paths for p in arrow_table["image_path"].to_pylist()]
             arrow_table = arrow_table.filter(mask)
-        if arrow_table.num_rows == 0:
-            return {}
 
         ids = arrow_table["face_id"].to_pylist()
         names = arrow_table["person_name"].to_pylist()
