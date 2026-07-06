@@ -2,7 +2,7 @@
 
 # Lupa ⎯ Semantic search image gallery
 
-Lupa is an open source image gallery for Windows and Linux with a focus on natural language search and local computing
+Lupa is an open source image gallery for Windows and Linux with a focus on natural language search and local computing.
 
 ## Features
 
@@ -10,7 +10,7 @@ Lupa is an open source image gallery for Windows and Linux with a focus on natur
 - Use natural language to look for photos on your drive
 - Face detection and encoding
 - Automatic face grouping to assist naming
-- Modern UI designed with Qt
+- Modern UI designed with Qt. No local web servers. No docker containers
 
 ## Downloads
 
