@@ -85,7 +85,8 @@ class Ui_FaceManagerDialog(object):
         self.face_list.setResizeMode(QListView.ResizeMode.Adjust)
         self.face_list.setSpacing(8)
         self.face_list.setViewMode(QListView.ViewMode.IconMode)
-        self.face_list.setSupportedDragActions(Qt.DropAction.IgnoreAction)
+        self.face_list.setAcceptDrops(False)
+        self.face_list.setDragEnabled(False)
 
         self.verticalLayout.addWidget(self.face_list)
 

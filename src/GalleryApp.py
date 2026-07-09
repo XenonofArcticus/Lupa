@@ -12,7 +12,7 @@ from send2trash import send2trash
 
 from AppStyles import apply_palette, get_stylesheet, get_theme, themed_icon
 from SettingsDialog import SettingsDialog
-from ui_GalleryApp import Ui_GalleryApp
+from ui.ui_GalleryApp import Ui_GalleryApp
 from VectorDatabase import VectorDatabase
 from threads.SearchThread import SearchThread
 from threads.ScannerThread import ScannerThread

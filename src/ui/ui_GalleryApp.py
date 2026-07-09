@@ -114,7 +114,8 @@ class Ui_GalleryApp(object):
         self.grid_widget.setSpacing(10)
         self.grid_widget.setViewMode(QListView.ViewMode.IconMode)
         self.grid_widget.setSortingEnabled(False)
-        self.grid_widget.setSupportedDragActions(Qt.DropAction.IgnoreAction)
+        self.grid_widget.setAcceptDrops(False)
+        self.grid_widget.setDragEnabled(False)
 
         self.verticalLayout_3.addWidget(self.grid_widget)
 

@@ -5,7 +5,7 @@ from PySide6.QtCore import QPoint, QTimer, QUrl, Signal, Qt
 from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence, QPixmap, QShortcut
 from AppStyles import themed_icon
 from threads.thumbnails import ThumbnailLoader, face_key, load_face_image, make_placeholder_icon
-from ui_FaceGroupWidget import Ui_FaceGroupWidget
+from ui.ui_FaceGroupWidget import Ui_FaceGroupWidget
 import enum
 import resources_rc
 

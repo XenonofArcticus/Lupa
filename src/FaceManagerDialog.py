@@ -11,7 +11,7 @@ from threads.thumbnails import ThumbnailLoader, face_key, get_face_icon, load_fa
 
 from FaceGroupWidget import FaceGroupWidget, FaceIconRoles
 
-from ui_FaceManagerDialog import Ui_FaceManagerDialog
+from ui.ui_FaceManagerDialog import Ui_FaceManagerDialog
 
 import resources_rc
 
