@@ -96,8 +96,11 @@ def load(path) -> Config:
         roots.append(Root(root_id, resolve(root_path), str(entry.get("share_path", ""))))
     if not roots:
         raise ConfigError("at least one [[roots]] entry is required")
-    if pairs := overlapping(roots):
-        raise ConfigError("overlapping roots: " + ", ".join(f"{a} / {b}" for a, b in pairs))
+    # The catalog stays in its own directories: never inside a photo root (or it would index itself, and the
+    # source tree would fill with index files), never containing one.
+    dirs = [Root(f"[catalog] {key}", resolve(catalog[key])) for key in ("work_dir", "publish_dir") if key in catalog]
+    if pairs := overlapping(roots + dirs):
+        raise ConfigError("overlapping roots/catalog directories: " + ", ".join(f"{a} / {b}" for a, b in pairs))
 
     for key in ("batch_size", "workers"):
         if key in index and not (isinstance(index[key], int) and index[key] > 0):

@@ -90,7 +90,7 @@ GPS is read only where the EXIF is reachable (not CR3 or RAF yet).
 4. **Process** new and changed files. Each file is read once. From the same bytes it is hashed (BLAKE2b-160), its metadata is extracted, it is decoded, and both the encoder input and the **thumbnail** are produced.
    - A file that changed while being read fails and is retried next run.
    - A file whose content hash is unchanged (only the timestamp moved) is just re-stamped.
-   - **Thumbnails** go to `work_dir/thumbnails/ab/<content-hash>-t1.webp`: WebP q80, fit within a 512 px box, upright, never upscaled.
+   - **Thumbnails** go to `work_dir/thumbnails/ab/<content-hash>-t1.webp`: WebP q80, fit within a 512 px box, upright, never upscaled. This one-file-per-thumbnail store is local to the indexer; `publish` packs them into a few large files on the share.
    - Because thumbnails are keyed by content, duplicates share one and moves keep theirs. Changing `THUMB_VERSION` regenerates them without re-embedding.
    - A failed thumbnail does not cost the asset its embedding.
 5. **Identity.** Each asset gets a random `asset_id` that stays fixed across content edits, moves and recipe changes. Identical files at different paths stay separate assets.

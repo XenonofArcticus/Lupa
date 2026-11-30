@@ -68,7 +68,8 @@ class ErrorRow:
     first_seen: str
 
 
-PUBLISH_FORMAT = 1                                  # layout of CURRENT.json / MANIFEST.json on the share
+PUBLISH_FORMAT = 2                                  # layout of the share (publish.py docstring)
+FRAGMENT_ROWS = 4096                                # LanceDB data files of ~13 MB: additions leave full ones untouched
 GENERATION_ID = re.compile(r"\d{8}T\d{6}Z-[0-9a-f]{6}")
 
 
@@ -168,9 +169,11 @@ class Catalog:
         _delete_in(self.errors, "key", keys)
 
     def optimize(self, drop_history: bool = False):
-        """Compact. drop_history (publish, under the indexer lock) keeps only the latest version, so the directory
-        is a self-contained snapshot that can be copied file by file."""
+        """Compact small fragments into ones of up to FRAGMENT_ROWS rows; full fragments keep their files (and their
+        published blobs). drop_history (publish, under the indexer lock) keeps only the latest version, so the
+        directory is a self-contained snapshot that can be copied file by file."""
         kwargs = {"cleanup_older_than": timedelta(0), "delete_unverified": True} if drop_history else {}
+        kwargs["compaction_options"] = {"target_rows_per_fragment": FRAGMENT_ROWS}
         with warnings.catch_warnings():   # LanceDB warns about concurrent users; the indexer lock excludes them
             warnings.filterwarnings("ignore", message=r"optimize\(cleanup_older_than=0\)")
             self.assets.optimize(**kwargs)

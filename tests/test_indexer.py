@@ -264,6 +264,8 @@ def test_config_validation(tmp_path):
     assert cfg.work_dir == (tmp_path / "work").resolve() and cfg.roots[0].path == (tmp_path / "photos").resolve()
     for text, message in [
         (ok + '[[roots]]\nid = "b"\npath = "photos/2019"\n', "overlapping"),
+        (ok.replace('work_dir = "work"', 'work_dir = "photos/.lupa"'), "overlapping"),
+        (ok.replace('work_dir = "work"', 'work_dir = "work"\npublish_dir = "photos/index"'), "overlapping"),
         (ok + '[[roots]]\nid = "a"\npath = "other"\n', "duplicate"),
         (ok.replace('id = "a"', 'id = "A B"'), "root id"),
         (ok + '[index]\nbatchsize = 4\n', "unknown key"),

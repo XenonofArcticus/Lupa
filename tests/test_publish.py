@@ -1,5 +1,6 @@
 """Publication and read-only client tests (handoff §8, §13). Local directories stand in for the NAS share;
 real SMB behaviour (rename atomicity, sharing violations) still needs the acceptance run on the target NAS."""
+import hashlib
 import json
 import os
 import shutil
@@ -43,7 +44,25 @@ def index(cfg) -> Catalog:
 
 
 def current(cfg) -> str:
-    return json.loads((cfg.publish_dir / "CURRENT.json").read_text())["generation"]
+    return client.newest_generation(cfg.publish_dir)
+
+
+def generations(cfg) -> set[str]:
+    return {p.stem for p in (cfg.publish_dir / "generations").glob("*.json")}
+
+
+def blobs_of(cfg, gen_id) -> dict:
+    return publish.referenced_blobs(json.loads((cfg.publish_dir / "generations" / f"{gen_id}.json").read_text()))
+
+
+def assert_only_referenced_blobs(cfg):
+    referenced = set().union(*(blobs_of(cfg, gen) for gen in generations(cfg)))
+    assert {p.name for p in (cfg.publish_dir / "blobs").iterdir()} == referenced
+
+
+def share_files(cfg) -> dict:
+    return {p.relative_to(cfg.publish_dir).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in cfg.publish_dir.rglob("*") if p.is_file()}
 
 
 def test_published_catalog_works_with_the_indexer_gone(tmp_path):
@@ -58,7 +77,7 @@ def test_published_catalog_works_with_the_indexer_gone(tmp_path):
     assert len(rows) == 3
     for row in rows:
         assert gen.resolve(row["root_id"], row["rel_path"]).is_file()
-        assert gen.thumbnail(row["thumb"]).is_file()
+        assert gen.thumbnail(row["thumb"])[8:12] == b"WEBP"
     assert all(path.is_file() for path in gen.models.values())
     assert gen.catalog.search(np.eye(768, dtype=np.float32)[0])[0]["rel_path"] == "0.png"   # fake vectors: dim 0 = red
 
@@ -78,6 +97,15 @@ def test_share_offline_serves_the_last_good_generation(tmp_path):
         client.open_catalog(cfg.publish_dir, tmp_path / "empty-cache")
 
 
+def test_generation_ids_stay_ordered_and_rollback_is_deleting_the_newest(tmp_path):
+    cfg = setup(tmp_path)
+    catalog = index(cfg)
+    ids = [publish.publish(cfg, catalog)["generation"] for _ in range(3)]    # same second: still strictly ordered
+    assert ids == sorted(ids) and len(set(ids)) == 3 and current(cfg) == ids[-1]
+    (cfg.publish_dir / "generations" / f"{ids[-1]}.json").unlink()
+    assert client.open_catalog(cfg.publish_dir, tmp_path / "cache").id == ids[-2]
+
+
 def test_corrupt_generation_falls_back_to_the_previous_one(tmp_path):
     cfg = setup(tmp_path)
     catalog = index(cfg)
@@ -86,8 +114,8 @@ def test_corrupt_generation_falls_back_to_the_previous_one(tmp_path):
     photo(cfg.roots[0].path / "3.png", WHITE)
     indexer.scan(cfg, catalog, FakeImageSession())
     second = publish.publish(cfg, catalog)["generation"]
-    data_file = next(p for p in (cfg.publish_dir / "generations" / second / "catalog").rglob("*.lance") if p.is_file())
-    with open(data_file, "ab") as f:                 # bit rot or tampering on the share
+    old, new = (set(blobs_of(cfg, gen)) for gen in (first, second))
+    with open(cfg.publish_dir / "blobs" / sorted(new - old)[0], "ab") as f:   # bit rot or tampering on the share
         f.write(b"x")
     gen = client.open_catalog(cfg.publish_dir, tmp_path / "cache")
     assert gen.cached_only and gen.id == first and "checksum" in gen.problem
@@ -106,18 +134,46 @@ def test_failed_publish_keeps_the_previous_generation(tmp_path, monkeypatch):
     assert current(cfg) == first
     assert client.open_catalog(cfg.publish_dir, tmp_path / "cache").id == first
     monkeypatch.undo()
-    publish.publish(cfg, catalog, grace=timedelta(0))
-    assert not [d for d in (cfg.publish_dir / "generations").iterdir() if d.name.startswith(".staging-")]
+    publish.publish(cfg, catalog, keep=1, grace=timedelta(0))
+    assert_only_referenced_blobs(cfg)
 
 
 def test_old_generations_are_collected_after_the_grace_period(tmp_path):
     cfg = setup(tmp_path)
     catalog = index(cfg)
     kept = [publish.publish(cfg, catalog)["generation"] for _ in range(2)]
-    assert {d.name for d in (cfg.publish_dir / "generations").iterdir()} == set(kept), "inside grace: all kept"
+    assert generations(cfg) == set(kept), "inside grace: all kept"
     last = [publish.publish(cfg, catalog, keep=2, grace=timedelta(0))["generation"] for _ in range(3)][-1]
-    left = {d.name for d in (cfg.publish_dir / "generations").iterdir()}
-    assert last in left and len(left) <= 3          # newest 2 by id, plus CURRENT
+    left = generations(cfg)
+    assert left == {last, *sorted(left)[-2:]} and len(left) == 2     # the newest 2
+
+
+def test_share_is_append_only_and_thumbnail_packs_are_compacted(tmp_path, monkeypatch):
+    cfg = setup(tmp_path)
+    catalog = index(cfg)
+    publish.publish(cfg, catalog)
+    before = share_files(cfg)
+    photo(cfg.roots[0].path / "3.png", WHITE)
+    indexer.scan(cfg, catalog, FakeImageSession())
+    result = publish.publish(cfg, catalog)
+    after = share_files(cfg)
+    assert not {k for k in before if after.get(k) != before[k]}, "backup-friendly: no existing file rewritten"
+    assert result["new_thumbnails"] == 1 and result["thumbnail_packs"] == 2
+
+    monkeypatch.setattr(publish, "SMALL_PACKS", 2)   # two small packs on the share: merged with the new one
+    photo(cfg.roots[0].path / "4.png", (10, 200, 30))
+    indexer.scan(cfg, catalog, FakeImageSession())
+    result = publish.publish(cfg, catalog)
+    assert result["thumbnail_packs"] == 1 and result["new_thumbnails"] == 5
+
+    for name in ["0.png", "1.png", "2.png"]:         # 3 of 5 thumbnails dead: the pack is rewritten
+        (cfg.roots[0].path / name).unlink()
+    indexer.scan(cfg, catalog, FakeImageSession())
+    result = publish.publish(cfg, catalog, keep=1, grace=timedelta(0))
+    assert result["thumbnail_packs"] == 1 and result["new_thumbnails"] == 2
+    assert_only_referenced_blobs(cfg)
+    gen = client.open_catalog(cfg.publish_dir, tmp_path / "cache")
+    assert all(gen.thumbnail(row["thumb"])[8:12] == b"WEBP" for row in gen.catalog.assets.to_arrow().to_pylist())
 
 
 def test_reader_stays_pinned_while_a_new_generation_is_published(tmp_path):
@@ -144,12 +200,15 @@ def test_unsafe_paths_from_the_share_are_rejected(tmp_path):
     for bad in ["../x.jpg", "/etc/passwd", "C:/Windows/x", "a\\..\\b", ""]:
         with pytest.raises(client.IntegrityError):
             client.safe_relpath(bad)
-    share = tmp_path / "nas"
-    share.mkdir()
-    (share / "CURRENT.json").write_text(json.dumps({"format": 1, "generation": "../../etc", "manifest_sha256": "",
-                                                    "published_at": ""}))
-    with pytest.raises(client.ClientError, match="malformed generation"):
-        client.open_catalog(share, tmp_path / "cache")
+    gen_id = "20260101T000000Z-abcdef"
+    manifest = {"format": catalog_module.PUBLISH_FORMAT, "min_client": publish.MIN_CLIENT, "generation": gen_id,
+                "schema_version": catalog_module.SCHEMA_VERSION, "recipe_id": embedding.RECIPE_ID,
+                "vector_dim": catalog_module.VECTOR_DIM, "files": {"catalog/x": [1, "../../../etc/passwd"]},
+                "models": {}, "thumbnails": {"packs": {}}}
+    (tmp_path / "nas" / "generations").mkdir(parents=True)
+    (tmp_path / "nas" / "generations" / f"{gen_id}.json").write_text(json.dumps(manifest))
+    with pytest.raises(client.ClientError, match="malformed blob digest"):
+        client.open_catalog(tmp_path / "nas", tmp_path / "cache")
 
 
 def test_schema_v1_catalog_is_migrated_and_thumbnails_backfilled(tmp_path):

@@ -1,26 +1,34 @@
 """Read-only catalog client (no Qt). Never writes to the share.
 
 Locating the catalog: explicit publish dir, else the per-user browser.toml, else by walking up from the running
-program (an app launched from the share finds the share's CURRENT.json). The current generation is copied into a
-per-user local cache with every byte checksum-verified, together with the model files it was built with; the last
-verified generation keeps working when the share is unreachable or what it publishes is invalid or incompatible.
+program (an app launched from the share finds the share). The current generation is the newest generations/<id>.json
+(the publisher never replaces a file, so readers can never block it). Its catalog files are
+assembled into a per-user local cache from the share's content-addressed blobs (files an earlier cached generation
+already has are copied locally), every byte checksum-verified, together with the query model files; the last verified
+generation keeps working when the share is unreachable or what it publishes is invalid or incompatible. Thumbnails are
+read on demand from the share's packs.
 """
 import hashlib
 import json
 import logging
 import os
+import re
 import shutil
+import struct
 import sys
+import threading
 import tomllib
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 import embedding
 from catalog import GENERATION_ID, PUBLISH_FORMAT, SCHEMA_VERSION, VECTOR_DIM, Catalog
 
 log = logging.getLogger("lupa.client")
-PROTOCOL = 1                      # compared with a manifest's min_client
+PROTOCOL = 2                      # compared with a manifest's min_client
+PACK_MAGIC = b"LUPAPAK1"          # last 8 bytes of a thumbnail pack (publish._write_pack)
+SHA256 = re.compile(r"[0-9a-f]{64}")
 KEEP_CACHED = 2
 SETTINGS_KEYS = {"version", "publish_dir", "cache_dir", "roots"}
 
@@ -34,6 +42,10 @@ class IntegrityError(ClientError):
 
 
 class IncompatibleCatalog(ClientError):
+    pass
+
+
+class NoGeneration(ClientError):
     pass
 
 
@@ -80,7 +92,7 @@ def load_settings(path: Path | None = None) -> Settings:
 def find_publish_dir(start: Path, levels: int = 5) -> Path | None:
     """The share root above a program launched from it (e.g. <share>/app/win-x64/lupa-browser.exe)."""
     for directory in [start, *start.parents][:levels]:
-        if (directory / "CURRENT.json").is_file():
+        if (directory / "generations").is_dir() and (directory / "blobs").is_dir():
             return directory
     return None
 
@@ -104,6 +116,10 @@ class Generation:
     models: dict                   # model file name -> verified local path
     roots: dict                    # root id -> base path on this machine
     publish_dir: Path | None
+    packs: dict = field(default_factory=dict)                 # thumbnail pack digest -> size
+    _toc: dict | None = field(default=None, repr=False)
+    _handles: dict = field(default_factory=dict, repr=False)
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def resolve(self, root_id: str, rel_path: str) -> Path:
         """Where the original photo is on this machine (read-only use)."""
@@ -111,10 +127,43 @@ class Generation:
             raise ClientError(f"no path known for root {root_id!r} (add it under [roots] in browser.toml)")
         return Path(self.roots[root_id]).joinpath(*safe_relpath(rel_path).parts)
 
-    def thumbnail(self, key: str) -> Path | None:
+    def thumbnail(self, key: str) -> bytes | None:
+        """The thumbnail's WebP bytes, read from its pack on the share; None when unknown or unreadable."""
         if not key or self.publish_dir is None:
             return None
-        return self.publish_dir.joinpath(self.manifest["thumbnails"]["dir"], *safe_relpath(key).parts)
+        blobs = self.publish_dir / "blobs"
+        with self._lock:                  # ponytail: one lock for all reads; per-pack handles+locks if a GUI needs it
+            if self._toc is None:         # ponytail: TOCs are re-read per session; cache them by digest if slow
+                self._toc = {}
+                for digest in self.packs:
+                    try:
+                        self._toc.update({k: (digest, o, n) for k, (o, n) in read_toc(blobs / digest).items()})
+                    except (OSError, ValueError, TypeError, AttributeError, ClientError) as e:   # damaged pack: skip
+                        log.warning("thumbnail pack %s unreadable: %s", digest, e)
+            if key not in self._toc:
+                return None
+            digest, offset, length = self._toc[key]
+            try:
+                if digest not in self._handles:
+                    self._handles[digest] = open(blobs / digest, "rb")
+                f = self._handles[digest]
+                f.seek(offset)
+                data = f.read(length)
+            except (OSError, ValueError, TypeError) as e:
+                log.warning("thumbnail %s unreadable: %s", key, e)
+                return None
+        return data if len(data) == length else None
+
+
+def read_toc(path: Path) -> dict:
+    """A pack's table of contents {key: [offset, length]} from its tail: TOC JSON, its length (u64 LE), PACK_MAGIC."""
+    with open(path, "rb") as f:
+        f.seek(-16, os.SEEK_END)
+        n, magic = struct.unpack("<Q8s", f.read(16))
+        if magic != PACK_MAGIC:
+            raise IntegrityError(f"not a thumbnail pack: {path.name}")
+        f.seek(-16 - n, os.SEEK_END)
+        return json.loads(f.read(n))
 
 
 def check_compatible(manifest: dict):
@@ -146,40 +195,66 @@ def _fetch(src: Path, dst: Path, size: int, digest: str):
         tmp.unlink(missing_ok=True)
 
 
+def newest_generation(publish_dir: Path) -> str:
+    names = [p.stem for p in (publish_dir / "generations").glob("*.json") if GENERATION_ID.fullmatch(p.stem)]
+    if not names:
+        raise NoGeneration(f"no published generation found in {publish_dir} (share unreachable?)")
+    return max(names)
+
+
+def _check_digests(manifest: dict):
+    """Blob names come from the share: only well-formed SHA-256 digests may become paths."""
+    digests = [d for _, d in [*manifest["files"].values(), *manifest["models"].values()]]
+    if not all(isinstance(d, str) and SHA256.fullmatch(d) for d in [*digests, *manifest["thumbnails"]["packs"]]):
+        raise IntegrityError("malformed blob digest in manifest")
+
+
+def _cached_files(cache: Path) -> dict[str, Path]:
+    """digest -> verified local copy, from complete cached generations: unchanged catalog files are not re-fetched."""
+    found = {}
+    for gen in (cache / "generations").glob("*/.complete"):
+        try:
+            files = json.loads((gen.parent / "MANIFEST.json").read_text(encoding="utf-8"))["files"]
+            found.update({digest: gen.parent.joinpath(*safe_relpath(rel).parts) for rel, (_, digest) in files.items()})
+        except (OSError, ValueError, KeyError, TypeError, ClientError):
+            continue
+    return found
+
+
 def _sync(publish_dir: Path, cache: Path) -> str:
-    pointer = json.loads((publish_dir / "CURRENT.json").read_text(encoding="utf-8"))
-    if pointer.get("format", 0) > PUBLISH_FORMAT:
-        raise IncompatibleCatalog("CURRENT.json written by a newer Lupa; update this client")
-    gen_id = pointer["generation"]
-    if not isinstance(gen_id, str) or not GENERATION_ID.fullmatch(gen_id):
-        raise IntegrityError(f"malformed generation id {gen_id!r}")
-    local = cache / "generations" / gen_id
+    gen_id = newest_generation(publish_dir)
+    blobs, local = publish_dir / "blobs", cache / "generations" / gen_id
     if (local / ".complete").is_file():
         manifest = json.loads((local / "MANIFEST.json").read_text(encoding="utf-8"))
     else:
-        remote = publish_dir / "generations" / gen_id
-        manifest_bytes = (remote / "MANIFEST.json").read_bytes()
-        if hashlib.sha256(manifest_bytes).hexdigest() != pointer["manifest_sha256"]:
-            raise IntegrityError("MANIFEST.json does not match CURRENT.json")
+        manifest_bytes = (publish_dir / "generations" / f"{gen_id}.json").read_bytes()
         manifest = json.loads(manifest_bytes)
+        if manifest.get("generation") != gen_id:
+            raise IntegrityError(f"generations/{gen_id}.json describes generation {manifest.get('generation')!r}")
         check_compatible(manifest)
+        _check_digests(manifest)
+        have = _cached_files(cache)
         staging = cache / "staging" / f"{gen_id}-{uuid.uuid4().hex[:8]}"
         try:
             for rel, (size, digest) in manifest["files"].items():
-                parts = safe_relpath(rel).parts
-                _fetch(remote.joinpath(*parts), staging.joinpath(*parts), size, digest)
+                dst = staging.joinpath(*safe_relpath(rel).parts)
+                if digest in have and have[digest].is_file():
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(have[digest], dst)
+                else:
+                    _fetch(blobs / digest, dst, size, digest)
             (staging / "MANIFEST.json").write_bytes(manifest_bytes)
-            (staging / ".complete").write_text(pointer["published_at"], encoding="utf-8")
+            (staging / ".complete").write_text(manifest["created_at"], encoding="utf-8")
             shutil.rmtree(local, ignore_errors=True)  # an earlier interrupted, never-activated copy
             local.parent.mkdir(parents=True, exist_ok=True)
             os.replace(staging, local)
         finally:
             shutil.rmtree(staging, ignore_errors=True)
     check_compatible(manifest)
-    for name, digest in manifest["models"].items():
+    for name, (size, digest) in manifest["models"].items():
         dst = cache / "models" / digest / safe_relpath(name).name
         if not dst.is_file():
-            _fetch(publish_dir / "models" / digest / dst.name, dst, None, digest)
+            _fetch(blobs / digest, dst, size, digest)
     (cache / "LAST_GOOD").write_text(gen_id, encoding="utf-8")
     _prune(cache, gen_id)
     return gen_id
@@ -212,6 +287,6 @@ def open_catalog(publish_dir: Path | None, cache_dir: Path | None = None, roots:
     local = cache / "generations" / gen_id
     manifest = json.loads((local / "MANIFEST.json").read_text(encoding="utf-8"))
     check_compatible(manifest)
-    models = {name: cache / "models" / digest / name for name, digest in manifest["models"].items()}
+    models = {name: cache / "models" / digest / name for name, (_, digest) in manifest["models"].items()}
     return Generation(gen_id, local, manifest, Catalog(local / "catalog", readonly=True), bool(problem), problem,
-                      models, {**manifest["roots"], **(roots or {})}, publish_dir)
+                      models, {**manifest["roots"], **(roots or {})}, publish_dir, dict(manifest["thumbnails"]["packs"]))
