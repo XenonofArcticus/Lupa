@@ -1,3 +1,39 @@
+# Lupa NAS fork
+
+This repository is a fork of [lucasolip/Lupa](https://github.com/lucasolip/Lupa) at tag `v1.0.0` (commit `4aa1e4b`), which upstream released under GPL-3.0.
+It is being adapted into a NAS photo search: a scheduled headless indexer publishes a read-only catalog to a NAS share, and desktop browsers search it from any machine that can reach the share.
+- Work happens on branch `nas`. Each fork change is a separate commit (`git log v1.0.0..nas`).
+- [docs/BASELINE.md](docs/BASELINE.md) records the upstream investigation, the defects found and fixed, the embedding recipe, and the model and license inventory.
+- Upstream later relicensed under PolyForm Noncommercial; none of those later commits are included here.
+- The InsightFace `buffalo_sc` face models are licensed for **non-commercial research use only**.
+
+## Fork setup (from source)
+
+Python 3.12:
+
+```bash
+python -m venv .venv
+.venv/Scripts/activate                      # Linux: source .venv/bin/activate
+pip install -r requirements.txt
+pip uninstall -y onnxruntime onnxruntime-directml
+pip install onnxruntime-directml            # Linux: onnxruntime-gpu. insightface installs CPU onnxruntime over it.
+```
+
+Models live in `./models/`, relative to the working directory.
+1. Take `model.onnx`, `tokenizer.json` and `buffalo_sc/` from the `models/` folder of the upstream v1.0.0 release zip. Alternatively, export SigLIP2 with optimum as described below.
+2. Derive the split encoders that the app loads, and check them against the reference:
+
+```bash
+python tools/split_siglip_onnx.py path/to/model.onnx models
+python tools/compare_reference.py models    # must print PASS
+python -m pytest tests                      # includes the same gate when models/ is provisioned
+python main.py
+```
+
+Databases built by upstream Lupa hold vectors from the old preprocessing. Clear them (Settings → Clear Database) and re-index.
+
+---
+
 <img src="icon.png" alt="drawing" width="200"/>
 
 # Lupa ⎯ Semantic search image gallery
