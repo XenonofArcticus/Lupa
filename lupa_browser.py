@@ -1,16 +1,20 @@
 """lupa-browser: read-only client of the published catalog (docs/PUBLISHING.md). The desktop GUI comes next; for now:
 
   python lupa_browser.py status [--publish-dir DIR] [--config browser.toml] [--cache-dir DIR]
-  python lupa_browser.py search "red truck in snow" [-n 20] [same options]
+  python lupa_browser.py search "red truck in snow" [-n 20] [--html results.html] [same options]
+  python lupa_browser.py search [...]          no query: interactive, the model loads once (blank line quits)
 
 The catalog is found via --publish-dir, else publish_dir in the config (--config or the per-user browser.toml),
 else by walking up from this program's own location (when launched from the share).
 Exit codes: 0 ok | 1 failure | 2 usage/config error | 3 served from the local cache because the share is unavailable.
 """
 import argparse
+import base64
+import html
 import json
 import logging
 import sys
+import webbrowser
 from pathlib import Path
 
 import client
@@ -36,14 +40,45 @@ def cmd_status(gen: client.Generation, args) -> int:
     return EXIT_CACHED if gen.cached_only else EXIT_OK
 
 
+def _queries():
+    print("Type a query, blank line to quit.", file=sys.stderr)
+    while True:
+        try:
+            query = input("query> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            return
+        if not query:
+            return
+        yield query
+
+
+def write_html(gen: client.Generation, query: str, rows: list[dict], out: Path):
+    """A contact sheet: thumbnails read from the share's packs, each linking to its original."""
+    cells = []
+    for row in rows:
+        thumb = gen.thumbnail(row["thumb"])
+        src = f"data:image/webp;base64,{base64.b64encode(thumb).decode()}" if thumb else ""
+        original = gen.resolve(row["root_id"], row["rel_path"])
+        cells.append(f'<a href="{original.as_uri()}" title="{html.escape(str(original))}"><img src="{src}" alt="">'
+                     f'<br>{row["score"]:.3f} {html.escape(row["taken_at"] or "")}<br>{html.escape(row["rel_path"])}</a>')
+    out.write_text(f'<!doctype html><meta charset="utf-8"><title>{html.escape(query)}</title><style>body{{font:13px '
+                   f'sans-serif;background:#222;color:#ddd}}a{{display:inline-block;width:260px;margin:6px;vertical-align:'
+                   f'top;color:inherit;text-decoration:none}}img{{max-width:256px;max-height:256px}}</style>'
+                   f'<h3>{html.escape(query)}</h3>{"".join(cells)}', encoding="utf-8")
+    webbrowser.open(out.resolve().as_uri())
+
+
 def cmd_search(gen: client.Generation, args) -> int:
     import onnxruntime as ort
     session = ort.InferenceSession(str(gen.models[embedding.TEXT_ENCODER]), providers=ort.get_available_providers())
     tokenizer = embedding.load_tokenizer(gen.models[embedding.TOKENIZER])
-    vector = embedding.encode_texts(session, tokenizer, [args.query])[0]
-    for row in gen.catalog.search(vector, args.n):
-        path = gen.resolve(row["root_id"], row["rel_path"])
-        print(f"{row['score']:.3f}  {row['taken_at']:<25}  {path}{'' if path.exists() else '  [offline]'}")
+    for query in [args.query] if args.query else _queries():
+        rows = gen.catalog.search(embedding.encode_texts(session, tokenizer, [query])[0], args.n)
+        for row in rows:
+            path = gen.resolve(row["root_id"], row["rel_path"])
+            print(f"{row['score']:.3f}  {row['taken_at']:<25}  {path}{'' if path.exists() else '  [offline]'}")
+        if args.html:
+            write_html(gen, query, rows, Path(args.html))
     return EXIT_CACHED if gen.cached_only else EXIT_OK
 
 
@@ -56,8 +91,9 @@ def main(argv=None) -> int:
         p.add_argument("--config")
         p.add_argument("--cache-dir")
         if name == "search":
-            p.add_argument("query")
+            p.add_argument("query", nargs="?", help="omit for interactive mode")
             p.add_argument("-n", type=int, default=20)
+            p.add_argument("--html", help="also write the results as a thumbnail page and open it")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(asctime)s %(levelname)s %(message)s")
     try:

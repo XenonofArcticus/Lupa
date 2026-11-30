@@ -235,7 +235,7 @@ def test_browser_settings_file(tmp_path):
 
 
 @pytest.mark.skipif(not (MODELS / embedding.TEXT_ENCODER).exists(), reason=f"no models in {MODELS}")
-def test_end_to_end_scan_publish_then_search_from_the_share(tmp_path, capsys):
+def test_end_to_end_scan_publish_then_search_from_the_share(tmp_path, capsys, monkeypatch):
     photos = ROOT / "tests/fixtures/reference"
     cfg = tmp_path / "indexer.toml"
     cfg.write_text(f"version = 1\n[catalog]\nwork_dir = 'work'\npublish_dir = 'nas'\n[models]\ndir = '{MODELS}'\n"
@@ -247,3 +247,11 @@ def test_end_to_end_scan_publish_then_search_from_the_share(tmp_path, capsys):
     assert lupa_browser.main(["search", *args, "a cat", "-n", "3"]) == lupa_browser.EXIT_OK
     assert capsys.readouterr().out.splitlines()[0].endswith("chelsea.jpg")
     assert lupa_browser.main(["status", *args]) == lupa_browser.EXIT_OK
+
+    opened, queries = [], iter(["a cat", "a rocket launch", ""])               # interactive mode + contact sheet
+    monkeypatch.setattr(lupa_browser.webbrowser, "open", opened.append)
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(queries))
+    capsys.readouterr()
+    assert lupa_browser.main(["search", *args, "-n", "2", "--html", str(tmp_path / "r.html")]) == lupa_browser.EXIT_OK
+    assert len(capsys.readouterr().out.splitlines()) == 4 and len(opened) == 2
+    assert (tmp_path / "r.html").read_text(encoding="utf-8").count("data:image/webp;base64,") == 2
