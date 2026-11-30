@@ -35,14 +35,22 @@ Databases built by upstream Lupa hold vectors from the old preprocessing. Clear 
 ### Headless indexer
 
 ```bash
-cp indexer.example.toml indexer.toml        # set work_dir (local disk) and your [[roots]]
+cp indexer.example.toml indexer.toml        # set work_dir (local disk), publish_dir (share) and your [[roots]]
 python lupa_index.py scan --config indexer.toml --dry-run
-python lupa_index.py scan --config indexer.toml
-python lupa_index.py search --config indexer.toml "dog on the beach"
+python lupa_index.py scan --config indexer.toml --publish   # the scheduled operation
 ```
 
-See [docs/INDEXER.md](docs/INDEXER.md) for commands, exit codes, scheduling and the catalog schema.
-The desktop GUI does not read this catalog yet; that is the next milestone.
+On any machine that can read the share, with the indexer switched off:
+
+```bash
+python lupa_browser.py status --publish-dir \\nas\PhotoSearch
+python lupa_browser.py search --publish-dir \\nas\PhotoSearch "dog on the beach"
+```
+
+- [docs/INDEXER.md](docs/INDEXER.md) covers commands, exit codes, RAW support, scheduling and the catalog schema.
+- [docs/PUBLISHING.md](docs/PUBLISHING.md) covers the NAS layout, permissions, client caching and offline fallback.
+- `rawpy` (camera RAW) and `pillow-heif` (HEIC) are optional decoders. Without them, those files are reported as ignored.
+- The desktop GUI does not read the published catalog yet; that is the next milestone.
 
 ---
 

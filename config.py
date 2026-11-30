@@ -11,7 +11,8 @@ ROOT_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 # NAS/OS housekeeping that must never be indexed (Synology @eaDir holds thumbnails of every photo)
 DEFAULT_EXCLUDES = (".*", "@eaDir", "#recycle", "#snapshot", "$RECYCLE.BIN", "System Volume Information")
 KEYS = {"": {"version", "catalog", "models", "index", "roots"}, "catalog": {"work_dir", "publish_dir"},
-        "models": {"dir", "providers"}, "index": {"batch_size", "workers", "exclude"}, "roots": {"id", "path"}}
+        "models": {"dir", "providers"}, "index": {"batch_size", "workers", "exclude", "index_paired_raw"},
+        "roots": {"id", "path", "share_path"}}
 
 
 class ConfigError(ValueError):
@@ -22,6 +23,11 @@ class ConfigError(ValueError):
 class Root:
     id: str
     path: Path
+    share_path: str = ""          # how clients reach this root (published as a hint); default: str(path)
+
+    @property
+    def client_path(self) -> str:
+        return self.share_path or str(self.path)
 
 
 @dataclass(frozen=True)
@@ -34,6 +40,7 @@ class Config:
     batch_size: int = 16
     workers: int = 4
     exclude: tuple[str, ...] = DEFAULT_EXCLUDES
+    index_paired_raw: bool = False   # False: skip a RAW whose same-named JPEG/HEIC sibling is indexed (one photo)
 
 
 def _check(table, section):
@@ -86,7 +93,7 @@ def load(path) -> Config:
             raise ConfigError(f"root {root_id!r} has no path")
         if any(r.id == root_id for r in roots):
             raise ConfigError(f"duplicate root id {root_id!r}")
-        roots.append(Root(root_id, resolve(root_path)))
+        roots.append(Root(root_id, resolve(root_path), str(entry.get("share_path", ""))))
     if not roots:
         raise ConfigError("at least one [[roots]] entry is required")
     if pairs := overlapping(roots):
@@ -103,5 +110,6 @@ def load(path) -> Config:
         batch_size=index.get("batch_size", 16),
         workers=index.get("workers", 4),
         exclude=DEFAULT_EXCLUDES + tuple(index.get("exclude", ())),
+        index_paired_raw=bool(index.get("index_paired_raw", False)),
         roots=tuple(roots),
     )

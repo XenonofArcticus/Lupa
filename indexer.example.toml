@@ -1,10 +1,10 @@
-# lupa-index configuration (docs/INDEXER.md). Relative paths resolve against this file's directory.
+# lupa-index configuration (docs/INDEXER.md, docs/PUBLISHING.md). Relative paths resolve against this file's directory.
 # Literal strings ('...') keep backslashes as typed, which suits Windows/UNC paths.
 version = 1
 
 [catalog]
-work_dir = 'D:\PhotoSearchWork'          # LOCAL disk: working catalog, lock file, run logs. Never a network share.
-# publish_dir = '\\nas\PhotoSearch'      # read by `publish` (not implemented yet)
+work_dir = 'D:\PhotoSearchWork'          # LOCAL disk: working catalog, thumbnails, lock file, run logs. Never a share.
+publish_dir = '\\nas\PhotoSearch'        # where `publish` / `scan --publish` put generations for clients
 
 [models]
 dir = 'models'                           # image_encoder.onnx, text_encoder.onnx, tokenizer.json
@@ -14,6 +14,7 @@ dir = 'models'                           # image_encoder.onnx, text_encoder.onnx
 batch_size = 16                          # images per encoder call
 workers = 4                              # parallel file reads + decodes (hides SMB latency)
 # exclude = ['*.tmp', 'Private']         # extra name patterns, added to the built-in NAS/OS housekeeping excludes
+# index_paired_raw = true                # also index a RAW whose same-named JPEG/HEIC is next to it (default: skip)
 
 # Root ids are stored in the catalog with each file's path relative to the root; absolute paths never are.
 # Changing a root's path (new drive letter, UNC server name) needs no re-embedding. Changing its id does.
@@ -23,4 +24,5 @@ path = '\\nas\Photos\Family'
 
 [[roots]]
 id = 'google-exports'
-path = '\\nas\Photos\GoogleExports'
+path = '/mnt/photos/GoogleExports'       # e.g. a Linux indexer's mount...
+share_path = '\\nas\Photos\GoogleExports' # ...and how clients reach the same folder (published to them)

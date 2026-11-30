@@ -1,4 +1,15 @@
+from pathlib import Path
+
 import numpy as np
+from PIL import Image
+
+RED, GREEN, BLUE, WHITE = (255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 255)
+
+
+def photo(path: Path, rgb, **save) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (64, 48), rgb).save(path, **save)
+    return path
 
 
 class FakeImageSession:

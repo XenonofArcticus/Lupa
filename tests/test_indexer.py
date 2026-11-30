@@ -1,4 +1,5 @@
 """Headless indexer tests (handoff §13). Fake encoder unless noted; temporary roots only."""
+import dataclasses
 import json
 import os
 import shutil
@@ -14,16 +15,10 @@ import indexer
 import lupa_index
 from catalog import Catalog
 from config import Config, Root
-from tests.fakes import FakeImageSession
+from tests.fakes import BLUE, GREEN, RED, WHITE, FakeImageSession, photo
 
-RED, GREEN, BLUE, WHITE = (255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 255)
 MODELS = Path(os.environ.get("LUPA_MODELS_DIR", Path(__file__).resolve().parents[1] / "models"))
-
-
-def photo(path: Path, rgb, **save) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    Image.new("RGB", (64, 48), rgb).save(path, **save)
-    return path
+RAW_SAMPLES = os.environ.get("LUPA_RAW_SAMPLES", "")
 
 
 def make_cfg(tmp_path, roots: dict, batch_size=2) -> Config:
@@ -59,6 +54,7 @@ def test_fresh_scan_then_rerun_reuses_everything(tmp_path):
     rows = assets(catalog)
     assert [color(rows[p]) for p in ("a.png", "sub/b.png", "sub/c.jpg")] == [0, 1, 2]
     assert catalog.errors.to_arrow().to_pylist()[0]["rel_path"] == "sub/broken.jpg"
+    assert Image.open(cfg.work_dir / "thumbnails" / rows["a.png"]["thumb"]).size == (64, 48), "never upscaled"
     ids = {p: r["asset_id"] for p, r in rows.items()}
 
     summary, catalog, session = run(cfg)
@@ -199,6 +195,7 @@ def test_metadata_provenance(tmp_path):
     cam = rows["camera.jpg"]
     assert (cam["taken_at"], cam["taken_at_source"]) == ("2018-06-01T14:03:22+02:00", "exif")
     assert (cam["width"], cam["height"], cam["orientation"]) == (48, 64, 6)
+    assert Image.open(tmp_path / "work/thumbnails" / cam["thumb"]).size == (48, 64), "thumbnail displayed upright"
     assert (cam["camera_make"], cam["camera_model"]) == ("Canon", "EOS R5")
     assert (cam["gps_lat"], cam["gps_lon"]) == (pytest.approx(40.446111), pytest.approx(-79.982222))
     assert rows["bad_date.jpg"]["taken_at_source"] == "mtime" and rows["bad_date.jpg"]["taken_at"].endswith("Z")
@@ -206,6 +203,32 @@ def test_metadata_provenance(tmp_path):
     assert (takeout["taken_at"], takeout["taken_at_source"]) == ("2018-06-03T04:26:40Z", "takeout")
     assert (takeout["gps_lat"], takeout["gps_source"]) == (pytest.approx(48.8584), "takeout")
     assert rows["ambiguous.png"]["taken_at_source"] == "mtime", "two candidate sidecars: attach neither"
+
+
+@pytest.mark.skipif(not indexer.RAW_EXTS, reason="rawpy not installed")
+def test_raw_jpeg_pair_is_one_photo(tmp_path):
+    src = tmp_path / "photos"
+    photo(src / "IMG_1.JPG", RED)
+    (src / "IMG_1.CR2").write_bytes(b"stand-in raw")
+    summary, catalog, _ = run(make_cfg(tmp_path, {"family": src}))
+    assert set(assets(catalog)) == {"IMG_1.JPG"}
+    assert summary["ignored_extensions"] == {"<raw with jpeg/heic sibling>": 1}
+    summary, _, _ = run(dataclasses.replace(make_cfg(tmp_path, {"family": src}), index_paired_raw=True))
+    assert summary["counts"] == {"unchanged": 1, "failed": 1}, "now attempted (and the stand-in is no real RAW)"
+
+
+@pytest.mark.skipif(not (RAW_SAMPLES and indexer.RAW_EXTS), reason="set LUPA_RAW_SAMPLES to a folder of camera RAWs")
+def test_raw_samples(tmp_path):
+    """Real RAWs (e.g. CC0 samples from raw.pixls.us): every file indexes with EXIF time, camera and an upright
+    thumbnail from its embedded preview."""
+    cfg = make_cfg(tmp_path, {"raw": RAW_SAMPLES}, batch_size=4)
+    summary, catalog, _ = run(cfg)
+    rows = assets(catalog)
+    assert rows and "failed" not in summary["counts"]
+    for name, row in rows.items():
+        assert (row["taken_at_source"], bool(row["camera_model"]), bool(row["thumb"])) == ("exif", True, True), name
+        thumb = Image.open(cfg.work_dir / "thumbnails" / row["thumb"])
+        assert (thumb.width >= thumb.height) == (row["width"] >= row["height"]), f"{name} thumbnail orientation"
 
 
 def test_dry_run_changes_nothing(tmp_path):

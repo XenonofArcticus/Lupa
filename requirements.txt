@@ -8,7 +8,9 @@ send2trash
 tokenizers
 insightface
 nuitka
-onnxscikit-learn
+onnx
+scikit-learn
 pillow
 pytest
 pillow-heif
+rawpy

@@ -4,12 +4,18 @@ assets       one row per successfully indexed file. Identity is a random asset_i
              location is root_id + rel_path ('/'-separated, original spelling). Vector and recipe live in the same
              row so date/folder/recipe prefilters apply directly to vector search (LanceDB has no joins).
 scan_errors  one row per failing path, keyed "root_id:rel_path", with attempt count for the retry policy.
+
+Schema history: v1 initial; v2 adds assets.thumb (content-addressed thumbnail key, "" when none). Writable opens
+migrate older catalogs in place; read-only opens (clients) require the exact version.
 """
+import hashlib
 import json
 import os
+import re
+import warnings
 from collections import Counter
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import lancedb
@@ -18,7 +24,7 @@ import pyarrow as pa
 
 import embedding
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 VECTOR_DIM = 768
 MANIFEST = "catalog.json"
 ASSETS = pa.schema([
@@ -29,13 +35,15 @@ ASSETS = pa.schema([
     ("gps_lat", pa.float64()), ("gps_lon", pa.float64()), ("gps_source", pa.string()),
     ("camera_make", pa.string()), ("camera_model", pa.string()), ("meta_json", pa.string()),
     ("vector", pa.list_(pa.float32(), VECTOR_DIM)), ("vector_recipe", pa.string()), ("indexed_at", pa.string()),
+    pa.field("thumb", pa.string(), nullable=False),          # v2; last, so migrated and new tables match
 ])
+MIGRATIONS = {1: lambda catalog: catalog.assets.add_columns({"thumb": "''"})}   # from version -> next version
 ERRORS = pa.schema([
     ("key", pa.string()), ("root_id", pa.string()), ("rel_path", pa.string()), ("size", pa.int64()),
     ("mtime_ns", pa.int64()), ("stage", pa.string()), ("error", pa.string()), ("attempts", pa.int32()),
     ("first_seen", pa.string()), ("last_seen", pa.string()),
 ])
-RESULT_COLUMNS = ["asset_id", "root_id", "rel_path", "taken_at", "taken_at_source", "width", "height"]
+RESULT_COLUMNS = ["asset_id", "root_id", "rel_path", "taken_at", "taken_at_source", "width", "height", "thumb"]
 
 
 class CatalogError(RuntimeError):
@@ -49,6 +57,7 @@ class IndexRow:
     mtime_ns: int
     content_hash: str
     vector_recipe: str
+    thumb: str
 
 
 @dataclass(frozen=True)
@@ -57,6 +66,15 @@ class ErrorRow:
     mtime_ns: int
     attempts: int
     first_seen: str
+
+
+PUBLISH_FORMAT = 1                                  # layout of CURRENT.json / MANIFEST.json on the share
+GENERATION_ID = re.compile(r"\d{8}T\d{6}Z-[0-9a-f]{6}")
+
+
+def sha256_file(path) -> str:
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
 
 
 def sql_str(value: str) -> str:
@@ -82,22 +100,27 @@ def _delete_in(table, column, values, chunk=500):
 
 
 class Catalog:
-    def __init__(self, path, create: bool = False):
+    def __init__(self, path, create: bool = False, readonly: bool = False):
         self.path = Path(path)
         manifest = self.path / MANIFEST
         if manifest.exists():
             self.manifest = json.loads(manifest.read_text(encoding="utf-8"))
-            if self.manifest.get("schema_version") != SCHEMA_VERSION:
-                raise CatalogError(f"{self.path}: catalog schema {self.manifest.get('schema_version')}, "
-                                   f"this build reads {SCHEMA_VERSION}")
-        elif create:
+            version = self.manifest.get("schema_version")
+            if version != SCHEMA_VERSION and (readonly or version not in MIGRATIONS):
+                raise CatalogError(f"{self.path}: catalog schema {version}, this build "
+                                   f"{'reads' if readonly else 'migrates'} {SCHEMA_VERSION}")
+        elif create and not readonly:
             self.manifest = {"schema_version": SCHEMA_VERSION, "created_at": now_utc()}
         else:
             raise CatalogError(f"no catalog at {self.path} (run a scan first)")
         self.db = lancedb.connect(str(self.path))
+        if readonly:                  # never create, migrate or touch anything
+            self.assets, self.errors = self.db.open_table("assets"), self.db.open_table("scan_errors")
+            return
         self.assets, self.errors = self._table("assets", ASSETS), self._table("scan_errors", ERRORS)
-        if not manifest.exists():
-            self.write_manifest()
+        for version in range(self.manifest["schema_version"], SCHEMA_VERSION):
+            MIGRATIONS[version](self)
+        self.write_manifest()
 
     def _table(self, name, schema):
         return self.db.open_table(name) if self.db.table_exists([name]) else self.db.create_table(name, schema=schema)
@@ -112,7 +135,8 @@ class Catalog:
     # ── indexer bookkeeping ──────────────────────────────────────────────────
     def index_rows(self) -> dict[tuple[str, str], IndexRow]:
         # ponytail: whole index in memory (~100 B/asset); stream by root if archives pass a few million files
-        t = _all(self.assets, ["root_id", "rel_path", "asset_id", "size", "mtime_ns", "content_hash", "vector_recipe"])
+        t = _all(self.assets, ["root_id", "rel_path", "asset_id", "size", "mtime_ns", "content_hash", "vector_recipe",
+                               "thumb"])
         cols = [t[c].to_pylist() for c in t.column_names]
         return {(r, p): IndexRow(*rest) for r, p, *rest in zip(*cols)}
 
@@ -143,16 +167,24 @@ class Catalog:
     def delete_errors(self, keys):
         _delete_in(self.errors, "key", keys)
 
-    def optimize(self):
-        self.assets.optimize()
-        self.errors.optimize()
+    def optimize(self, drop_history: bool = False):
+        """Compact. drop_history (publish, under the indexer lock) keeps only the latest version, so the directory
+        is a self-contained snapshot that can be copied file by file."""
+        kwargs = {"cleanup_older_than": timedelta(0), "delete_unverified": True} if drop_history else {}
+        with warnings.catch_warnings():   # LanceDB warns about concurrent users; the indexer lock excludes them
+            warnings.filterwarnings("ignore", message=r"optimize\(cleanup_older_than=0\)")
+            self.assets.optimize(**kwargs)
+            self.errors.optimize(**kwargs)
+
+    def thumbs(self) -> set[str]:
+        return {t for t in _all(self.assets, ["thumb"])["thumb"].to_pylist() if t}
 
     # ── queries ──────────────────────────────────────────────────────────────
     def search(self, vector: np.ndarray, limit: int = 20) -> list[dict]:
         """Exact dot-product search over current-recipe vectors; score = cosine similarity."""
         rows = (self.assets.search(np.asarray(vector, np.float32)).metric("dot")
                 .where(f"vector_recipe = {sql_str(embedding.RECIPE_ID)}", prefilter=True)
-                .select(RESULT_COLUMNS).limit(limit).to_list())
+                .select(RESULT_COLUMNS + ["_distance"]).limit(limit).to_list())
         for row in rows:
             row["score"] = 1.0 - row.pop("_distance")
         return rows

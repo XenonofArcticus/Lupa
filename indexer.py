@@ -33,10 +33,17 @@ try:
     register_heif_opener()
 except ImportError:                  # without it, .heic/.heif files are reported under ignored extensions
     pass
+try:
+    import rawpy  # noqa: F401      (used by embedding.open_raw_preview)
+    RAW_EXTS = embedding.RAW_EXTS
+except ImportError:                  # without it, camera RAW files are reported under ignored extensions
+    RAW_EXTS = frozenset()
 
 log = logging.getLogger("lupa.index")
 WANTED = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff", ".gif", ".heic", ".heif", ".avif"}
-IMAGE_EXTS = frozenset(WANTED & set(Image.registered_extensions()))
+IMAGE_EXTS = frozenset(WANTED & set(Image.registered_extensions())) | RAW_EXTS
+RAW_SIBLINGS = (".jpg", ".jpeg", ".heic", ".heif")   # camera RAW+JPEG pairs: the same shot twice
+THUMB_VERSION, THUMB_BOX = "t1", 512  # bump the version when size, format or transform changes (regenerates, no re-embed)
 MAX_ATTEMPTS = 3                     # an unchanged failing file is retried this many runs, then skipped until it changes
 MASS_REMOVAL_MIN, MASS_REMOVAL_FRACTION = 20, 0.25
 FLUSH_ROWS = 256                     # checkpoint: flushed rows are complete, so a killed run resumes where it stopped
@@ -88,20 +95,21 @@ class RootScan:
 
 @dataclass(frozen=True)
 class Work:
-    kind: str                                                # new | changed | recipe
+    kind: str                                                # new | changed | recipe | thumb
     found: Found
     row: IndexRow | None
 
 
 @dataclass
 class Result:
-    status: str                                              # decoded | touched | failed
+    status: str                                              # decoded | touched | thumbed | failed
     work: Work
     size: int = 0
     mtime_ns: int = 0
     digest: str = ""
     meta: dict | None = None
     tensor: np.ndarray | None = None
+    thumb: str = ""
     stage: str = ""
     error: str = ""
 
@@ -122,7 +130,7 @@ def case_collisions(names) -> set[str]:
     return {name for group in groups.values() if len(group) > 1 for name in group}
 
 
-def enumerate_root(root: Root, exclude) -> RootScan:
+def enumerate_root(root: Root, exclude, index_paired_raw: bool = False) -> RootScan:
     scan = RootScan()
     if not root.path.is_dir():
         scan.status = "unavailable"
@@ -138,6 +146,7 @@ def enumerate_root(root: Root, exclude) -> RootScan:
             scan.errors.append((rel_dir or ".", "scan", str(e)))
             continue
         names = {entry.name for entry in entries}
+        folded = {name.casefold() for name in names}
         collisions = case_collisions(names)
         for entry in entries:
             if any(fnmatch.fnmatchcase(entry.name, pattern) for pattern in exclude):
@@ -161,6 +170,11 @@ def enumerate_root(root: Root, exclude) -> RootScan:
                 ext = os.path.splitext(entry.name)[1].lower()
                 if ext not in IMAGE_EXTS:
                     scan.ignored[ext or "<none>"] += 1
+                    continue
+                stem = entry.name[:-len(ext)]
+                if (ext in RAW_EXTS and not index_paired_raw
+                        and any((stem + sibling).casefold() in folded for sibling in RAW_SIBLINGS)):
+                    scan.ignored["<raw with jpeg/heic sibling>"] += 1
                     continue
                 if entry.name in collisions:
                     scan.errors.append((rel, "scan", "name differs from a sibling only by letter case"))
@@ -208,8 +222,32 @@ def _sidecar(path: Path | None) -> dict | None:
     return value if isinstance(value, dict) else None
 
 
-def _prepare(work: Work, full: bool) -> Result:
-    """Worker thread: read once, hash, then (unless only the timestamp changed) extract metadata and decode."""
+def thumb_key(digest: str) -> str:
+    """Content-addressed: duplicates share one thumbnail, moves keep theirs, a THUMB_VERSION bump makes new keys."""
+    return f"{digest[:2]}/{digest}-{THUMB_VERSION}.webp"
+
+
+def _thumbnail(image: Image.Image, thumbs_dir: Path, digest: str) -> str:
+    """Write the thumbnail unless it exists (shrinks `image` in place; never upscales). '' on failure: a missing
+    thumbnail must not cost the asset its embedding."""
+    key = thumb_key(digest)
+    path = thumbs_dir / key
+    try:
+        if not path.exists():
+            image.thumbnail((THUMB_BOX, THUMB_BOX), Image.Resampling.LANCZOS, reducing_gap=3.0)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(f".{uuid.uuid4().hex}.tmp")
+            image.save(tmp, "WEBP", quality=80, method=4)
+            os.replace(tmp, path)
+    except Exception as e:
+        log.warning("thumbnail failed for %s: %s", digest, e)
+        return ""
+    return key
+
+
+def _prepare(work: Work, full: bool, thumbs_dir: Path) -> Result:
+    """Worker thread: read once, hash, then (unless only the timestamp changed) extract metadata, decode, embed-ready
+    tensor and thumbnail, all from the same bytes."""
     stage = "read"
     try:
         data, size, mtime_ns = _read(work.found.path)
@@ -218,10 +256,22 @@ def _prepare(work: Work, full: bool) -> Result:
         if work.kind == "changed" and not full and row.content_hash == digest and row.vector_recipe == embedding.RECIPE_ID:
             return Result("touched", work, size, mtime_ns, digest)
         stage = "decode"
-        with Image.open(io.BytesIO(data)) as img:
-            meta = metadata.extract(img, mtime_ns, _sidecar(work.found.sidecar))
-        tensor = embedding.preprocess_image(io.BytesIO(data))
-        return Result("decoded", work, size, mtime_ns, digest, meta, tensor)
+        ext = os.path.splitext(work.found.rel_path)[1].lower()
+        if work.kind == "thumb":
+            image = embedding.load_image(io.BytesIO(data), raw=ext in RAW_EXTS)
+            return Result("thumbed", work, size, mtime_ns, digest, thumb=_thumbnail(image, thumbs_dir, digest))
+        sidecar = _sidecar(work.found.sidecar)
+        if ext in RAW_EXTS:
+            preview = embedding.open_raw_preview(io.BytesIO(data))
+            meta = metadata.extract_raw(data, ext, preview.image, preview.size, preview.orientation, preview.taken_at,
+                                        mtime_ns, sidecar)
+            image = embedding.oriented_rgb(preview.image, preview.orientation)
+        else:
+            with Image.open(io.BytesIO(data)) as img:
+                meta = metadata.extract(img, mtime_ns, sidecar)
+                image = embedding.oriented_rgb(img)
+        tensor = embedding.to_tensor(image)
+        return Result("decoded", work, size, mtime_ns, digest, meta, tensor, _thumbnail(image, thumbs_dir, digest))
     except Exception as e:  # one bad file must never stop the run
         return Result("failed", work, stage=stage, error=f"{type(e).__name__}: {e}")
 
@@ -255,6 +305,8 @@ def plan(scans: dict[str, RootScan], existing: dict, prev_errors: dict, opts: Op
                 work.append(Work("changed", f, row))
             elif row.vector_recipe != embedding.RECIPE_ID:
                 work.append(Work("recipe", f, row))
+            elif row.thumb != thumb_key(row.content_hash):
+                work.append(Work("thumb", f, row))
             else:
                 counts["unchanged"] += 1
     missing = {key: row for key, row in existing.items()
@@ -270,7 +322,7 @@ def scan(cfg: Config, catalog: Catalog | None, image_session, opts: Options = Op
     """One indexing run. `catalog` may be None only for a dry run against a catalog that does not exist yet."""
     started, t0 = now_utc(), time.monotonic()
     run_id = f"{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}-{uuid.uuid4().hex[:6]}"
-    scans = {root.id: enumerate_root(root, cfg.exclude) for root in cfg.roots}
+    scans = {root.id: enumerate_root(root, cfg.exclude, cfg.index_paired_raw) for root in cfg.roots}
     for root in cfg.roots:
         rs = scans[root.id]
         (log.info if rs.status == "ok" else log.warning)(
@@ -292,12 +344,13 @@ def scan(cfg: Config, catalog: Catalog | None, image_session, opts: Options = Op
                 scans[root_id].status = "mass-removal-refused"
         return _summary(run_id, started, t0, t_enum, time.monotonic(), cfg, opts, scans, counts, orphaned)
 
-    now = now_utc()
-    pending = {"assets": [], "updates": [], "errors": [], "resolved": []}
+    now, thumbs_dir = now_utc(), cfg.work_dir / "thumbnails"
+    pending = {"assets": [], "updates": [], "thumbs": [], "errors": [], "resolved": []}
 
     def flush():
         catalog.upsert_assets(pending["assets"])
-        catalog.update_assets(pending["updates"])
+        catalog.update_assets(pending["updates"])           # location columns (moves, touched files)
+        catalog.update_assets(pending["thumbs"])            # thumbnail backfill
         catalog.put_errors(pending["errors"])
         catalog.delete_errors(pending["resolved"])
         for rows in pending.values():
@@ -329,7 +382,7 @@ def scan(cfg: Config, catalog: Catalog | None, image_session, opts: Options = Op
             counts["moved"] = len(adopted)
 
         for done, chunk in enumerate(batched(work, cfg.batch_size), 1):
-            results = list(pool.map(lambda w: _prepare(w, opts.full), chunk))
+            results = list(pool.map(lambda w: _prepare(w, opts.full, thumbs_dir), chunk))
             decoded = [r for r in results if r.status == "decoded"]
             if decoded:
                 vectors = embedding.encode_images(image_session, np.stack([r.tensor for r in decoded]))
@@ -340,7 +393,7 @@ def scan(cfg: Config, catalog: Catalog | None, image_session, opts: Options = Op
                     asset_id = r.work.row.asset_id if r.work.row else uuid.uuid4().hex
                     pending["assets"].append({**_location(f, r.size, r.mtime_ns, asset_id), "content_hash": r.digest,
                                               **r.meta, "vector": vector.tolist(),
-                                              "vector_recipe": embedding.RECIPE_ID, "indexed_at": now})
+                                              "vector_recipe": embedding.RECIPE_ID, "indexed_at": now, "thumb": r.thumb})
                     counts[r.work.kind] += 1
             for r in results:
                 f, key = r.work.found, error_key(r.work.found.root_id, r.work.found.rel_path)
@@ -355,6 +408,9 @@ def scan(cfg: Config, catalog: Catalog | None, image_session, opts: Options = Op
                 if r.status == "touched":
                     pending["updates"].append(_location(f, r.size, r.mtime_ns, r.work.row.asset_id))
                     counts["touched"] += 1
+                elif r.status == "thumbed" and r.thumb:
+                    pending["thumbs"].append({"asset_id": r.work.row.asset_id, "thumb": r.thumb})
+                    counts["thumbnails"] += 1
             if sum(map(len, pending.values())) >= FLUSH_ROWS:
                 flush()
                 log.info("processed %d/%d files", min(done * cfg.batch_size, len(work)), len(work))

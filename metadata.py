@@ -21,10 +21,42 @@ def takeout_sidecar(name: str, dir_names) -> str | None:
 
 
 def extract(img: Image.Image, mtime_ns: int, sidecar: dict | None = None) -> dict:
-    exif = img.getexif()
-    orientation = exif.get(ORIENTATION, 1)
+    """Metadata of a regular image file (an opened, not necessarily decoded, PIL image)."""
+    return _extract(img.getexif(), img.size, Image.MIME.get(img.format or "", ""), mtime_ns, sidecar)
+
+
+def extract_raw(data: bytes, ext: str, preview: Image.Image, size, orientation: int, libraw_time: datetime | None,
+                mtime_ns: int, sidecar: dict | None = None) -> dict:
+    """Metadata of a camera RAW: EXIF from the RAW itself, else from its embedded preview (RAF keeps it there), with
+    LibRaw's capture time when no EXIF time was readable (CR3, ORF, PEF, ARW). Dimensions are the full RAW size."""
+    exif = raw_exif(data)
+    if not len(exif):
+        exif = preview.getexif()
+    if libraw_time is not None and libraw_time.year <= 1970:   # LibRaw reports 0 when the camera wrote no time
+        libraw_time = None
+    return _extract(exif, size, f"image/x-{ext.lstrip('.').lower()}", mtime_ns, sidecar, orientation, libraw_time)
+
+
+def raw_exif(data: bytes) -> Image.Exif:
+    """EXIF of a camera RAW without decoding it. TIFF-based RAWs (CR2, NEF, ARW, PEF, DNG, and ORF/RW2 with a vendor
+    magic number) parse as TIFF; Canon CR3 keeps IFD0 in a 'CMT1' box. Empty when nothing is readable."""
+    exif = Image.Exif()
+    try:
+        if data[:2] in (b"II", b"MM"):
+            exif.load(data[:2] + (b"*\x00" if data[:2] == b"II" else b"\x00*") + data[4:])
+        elif (i := data.find(b"CMT1", 0, 1 << 16)) >= 4:
+            exif.load(data[i + 4:i - 4 + int.from_bytes(data[i - 4:i], "big")])
+    except Exception:              # vendor quirks or damage: the caller falls back to other sources
+        return Image.Exif()
+    return exif
+
+
+def _extract(exif: Image.Exif, size, media_type: str, mtime_ns: int, sidecar: dict | None,
+             orientation: int | None = None, fallback_time: datetime | None = None) -> dict:
+    if orientation is None:
+        orientation = exif.get(ORIENTATION, 1)
     orientation = orientation if orientation in range(1, 9) else 1
-    width, height = img.size[::-1] if orientation in (5, 6, 7, 8) else img.size
+    width, height = size[::-1] if orientation in (5, 6, 7, 8) else size
     raw = {}
 
     taken, source, ifd = "", "", exif.get_ifd(EXIF_IFD)
@@ -32,6 +64,8 @@ def extract(img: Image.Image, mtime_ns: int, sidecar: dict | None = None) -> dic
         if taken := _exif_time(ifd.get(time_tag), ifd.get(offset_tag)):
             source, raw["exif"] = "exif", {name: str(ifd.get(time_tag)), "offset": str(ifd.get(offset_tag) or "")}
             break
+    if not taken and fallback_time is not None:       # LibRaw's reading of the RAW's EXIF capture time
+        taken, source, raw["exif"] = fallback_time.isoformat(timespec="seconds"), "exif", {"libraw": True}
     gps, gps_source = _exif_gps(exif.get_ifd(GPS_IFD)), "exif"
 
     if sidecar is not None:
@@ -44,7 +78,7 @@ def extract(img: Image.Image, mtime_ns: int, sidecar: dict | None = None) -> dic
         taken, source = _utc(mtime_ns / 1e9), "mtime"
 
     return {
-        "media_type": Image.MIME.get(img.format or "", ""), "width": width, "height": height,
+        "media_type": media_type, "width": width, "height": height,
         "orientation": orientation, "taken_at": taken, "taken_at_source": source,
         "gps_lat": gps[0] if gps else None, "gps_lon": gps[1] if gps else None, "gps_source": gps_source if gps else "",
         "camera_make": _text(exif.get(MAKE)), "camera_model": _text(exif.get(MODEL)),

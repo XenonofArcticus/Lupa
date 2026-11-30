@@ -47,6 +47,11 @@ Similarity is the dot product of L2-normalised vectors. LanceDB `metric("dot")` 
   - Upstream's README wrongly names buffalo_l; buffalo_sc is what ships and loads.
   - The insightface Python package is licensed separately. It resolved to 2.1 here; the version upstream built with is unknown.
 - PySide6 LGPL-3.0, LanceDB Apache-2.0, ONNX Runtime MIT, Nuitka Apache-2.0. Transitive dependencies still need a scan.
+- Optional decoders:
+  - `rawpy`: MIT; bundles LibRaw, LGPL-2.1 or CDDL-1.0.
+  - `pillow-heif`: BSD-3; bundles libheif LGPL-3.0, plus libde265 LGPL-3.0 and x265 GPL-2.0.
+  - All are compatible with this GPL-3.0 fork. Recheck if the project is ever distributed under other terms.
+- RAW test samples (not committed) come from https://raw.pixls.us under CC0. Point `LUPA_RAW_SAMPLES` at a folder of them.
 - Test fixture photos (`tests/fixtures/reference/`) come from scikit-image sample data:
   - `astronaut`: NASA, public domain.
   - `rocket`: SpaceX, public domain.
