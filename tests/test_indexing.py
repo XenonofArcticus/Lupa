@@ -5,16 +5,9 @@ import numpy as np
 import pytest
 from PIL import Image
 
+from tests.fakes import FakeImageSession
+
 COLORS = {"a_red.png": (255, 0, 0), "c_green.png": (0, 255, 0), "e_blue.png": (0, 0, 255)}
-
-
-class FakeImageSession:
-    """Stands in for the SigLIP image encoder: each 'embedding' is the image's mean RGB, so it identifies its source."""
-    def run(self, output_names, feeds):
-        px = feeds["pixel_values"]
-        emb = np.zeros((px.shape[0], 768), np.float32)
-        emb[:, :3] = px.mean(axis=(2, 3)) + 1.0
-        return [emb] if output_names else [None, None, None, emb]
 
 
 class Settings:

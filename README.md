@@ -32,6 +32,18 @@ python main.py
 
 Databases built by upstream Lupa hold vectors from the old preprocessing. Clear them (Settings → Clear Database) and re-index.
 
+### Headless indexer
+
+```bash
+cp indexer.example.toml indexer.toml        # set work_dir (local disk) and your [[roots]]
+python lupa_index.py scan --config indexer.toml --dry-run
+python lupa_index.py scan --config indexer.toml
+python lupa_index.py search --config indexer.toml "dog on the beach"
+```
+
+See [docs/INDEXER.md](docs/INDEXER.md) for commands, exit codes, scheduling and the catalog schema.
+The desktop GUI does not read this catalog yet; that is the next milestone.
+
 ---
 
 <img src="icon.png" alt="drawing" width="200"/>

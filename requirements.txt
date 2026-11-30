@@ -11,3 +11,4 @@ nuitka
 onnxscikit-learn
 pillow
 pytest
+pillow-heif

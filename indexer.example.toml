@@ -1,0 +1,26 @@
+# lupa-index configuration (docs/INDEXER.md). Relative paths resolve against this file's directory.
+# Literal strings ('...') keep backslashes as typed, which suits Windows/UNC paths.
+version = 1
+
+[catalog]
+work_dir = 'D:\PhotoSearchWork'          # LOCAL disk: working catalog, lock file, run logs. Never a network share.
+# publish_dir = '\\nas\PhotoSearch'      # read by `publish` (not implemented yet)
+
+[models]
+dir = 'models'                           # image_encoder.onnx, text_encoder.onnx, tokenizer.json
+# providers = ['DmlExecutionProvider', 'CPUExecutionProvider']  # default: every provider ONNX Runtime offers
+
+[index]
+batch_size = 16                          # images per encoder call
+workers = 4                              # parallel file reads + decodes (hides SMB latency)
+# exclude = ['*.tmp', 'Private']         # extra name patterns, added to the built-in NAS/OS housekeeping excludes
+
+# Root ids are stored in the catalog with each file's path relative to the root; absolute paths never are.
+# Changing a root's path (new drive letter, UNC server name) needs no re-embedding. Changing its id does.
+[[roots]]
+id = 'family'
+path = '\\nas\Photos\Family'
+
+[[roots]]
+id = 'google-exports'
+path = '\\nas\Photos\GoogleExports'
