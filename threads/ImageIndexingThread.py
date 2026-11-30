@@ -85,8 +85,8 @@ class IndexingThread(QThread):
                 return
             self.progress.emit(i + 1, total)
             batch_paths = new_paths[i : i + batch_size]
-            images = []
-            
+            decoded = []  # explicit (path, tensor) pairs: a failed decode must not shift later embeddings
+
             for path in batch_paths:
                 # 1. Recreate the cache key to find the thumbnail
                 picture = Path(path)
@@ -100,14 +100,17 @@ class IndexingThread(QThread):
                     target_path = str(path)
 
                 img = self.preprocess_image(target_path)
-                if img is not None: 
-                    images.append(img)
+                if img is not None:
+                    decoded.append((path, img))
 
-            if not images:
+            if not decoded:
                 continue
 
-            image_features = self.get_image_embeddings(np.stack(images))
-            for path, embedding in zip(batch_paths, list(image_features)):
+            image_features = self.get_image_embeddings(np.stack([img for _, img in decoded]))
+            if len(image_features) != len(decoded):
+                self.error.emit(f"Encoder returned {len(image_features)} embeddings for {len(decoded)} images")
+                return
+            for (path, _), embedding in zip(decoded, image_features):
                 batch.append({"path": str(path), "vector": embedding, "people": []})
 
             if len(batch) >= 50:

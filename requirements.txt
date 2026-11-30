@@ -8,4 +8,6 @@ send2trash
 tokenizers
 insightface
 nuitka
-onnx
+onnxscikit-learn
+pillow
+pytest
