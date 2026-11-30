@@ -1,24 +1,26 @@
 import onnxruntime as ort
 from tokenizers import Tokenizer
 from insightface.app import FaceAnalysis
+from pathlib import Path
+import embedding
 import sys
 
 from PySide6.QtCore import QThread, Signal
 
+MODELS_DIR = Path("./models")
+
 class ModelLoaderThread(QThread):
-    """Loads the CLIP model without blocking the UI."""
-    finished = Signal(ort.InferenceSession, Tokenizer, FaceAnalysis)
+    """Loads the SigLIP2 image/text encoders and face models without blocking the UI."""
+    finished = Signal(ort.InferenceSession, ort.InferenceSession, Tokenizer, FaceAnalysis)
     error = Signal(str)
 
     def run(self):
         try:
             providers = ort.get_available_providers()
 
-            tokenizer = Tokenizer.from_file("./models/tokenizer.json")
-            tokenizer.enable_padding(pad_id=1, length=64)
-            tokenizer.enable_truncation(max_length=64)
-
-            model_session = ort.InferenceSession("./models/model.onnx", providers=providers)
+            tokenizer = embedding.load_tokenizer(MODELS_DIR / embedding.TOKENIZER)
+            image_session = ort.InferenceSession(str(MODELS_DIR / embedding.IMAGE_ENCODER), providers=providers)
+            text_session = ort.InferenceSession(str(MODELS_DIR / embedding.TEXT_ENCODER), providers=providers)
 
             detector = FaceAnalysis(
                 name="buffalo_sc",
@@ -28,7 +30,7 @@ class ModelLoaderThread(QThread):
             )
             detector.prepare(ctx_id=0, det_size=(640, 640))
 
-            self.finished.emit(model_session, tokenizer, detector)
+            self.finished.emit(image_session, text_session, tokenizer, detector)
         except Exception as e:
             if sys.stdout:
                 print(f"Error loading model: {e}")

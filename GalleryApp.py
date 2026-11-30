@@ -59,7 +59,8 @@ class GalleryApp(QMainWindow):
 
         self.current_folder_filter = None
         self.current_person_filter = None
-        self.semantic_model_session = None
+        self.image_session = None
+        self.text_session = None
         self.face_detector = None
         self.model_loader_thread : ModelLoaderThread = None
         self.indexing_thread : IndexingThread = None
@@ -196,8 +197,9 @@ class GalleryApp(QMainWindow):
         self.model_loader_thread.error.connect(self.on_model_error)
         self.model_loader_thread.start()
 
-    def on_model_loaded(self, model, tokenizer, detector): # (ort.InferenceSession, Tokenizer, FaceAnalysis) types skipped to avoid extra imports
-        self.semantic_model_session = model
+    def on_model_loaded(self, image_session, text_session, tokenizer, detector): # (ort.InferenceSession x2, Tokenizer, FaceAnalysis) types skipped to avoid extra imports
+        self.image_session = image_session
+        self.text_session = text_session
         self.tokenizer = tokenizer
         self.face_detector = detector
         self.ui.search_bar.setEnabled(True)
@@ -367,7 +369,7 @@ class GalleryApp(QMainWindow):
         self.scan_progress_bar.setVisible(False)
         self.ui.status_bar.showMessage(self.tr(f"{count} image(s) found"))
         self.request_visible_thumbnails()
-        if self.semantic_model_session:
+        if self.image_session:
             self.index_new_images()
         else:
             self.ui.status_bar.showMessage(
@@ -442,7 +444,7 @@ class GalleryApp(QMainWindow):
         if self.indexing_thread and self.indexing_thread.isRunning():
             return
         all_paths = [entry.path for entry in self.image_database]
-        self.indexing_thread = IndexingThread(self.semantic_model_session, self.db, 
+        self.indexing_thread = IndexingThread(self.image_session, self.db,
                                               all_paths, self.onnx_lock, self.settings)
         self.indexing_thread.progress.connect(self.on_index_progress)
         self.indexing_thread.finished.connect(self.on_index_finished)
@@ -562,7 +564,7 @@ class GalleryApp(QMainWindow):
         self.ui.grid_widget.clear()
         self.grid_items.clear()
 
-        if not query or not self.semantic_model_session:
+        if not query or not self.text_session:
             self.filtered_display(query)
             self.request_visible_thumbnails()
             self.visibility_timer.start()
@@ -570,7 +572,7 @@ class GalleryApp(QMainWindow):
 
         # Asynchronous path: CLIP encode + vector search in a background thread
         self.ui.status_bar.showMessage(self.tr(f'Searching for "{query}"...'))
-        thread = SearchThread(self.semantic_model_session, self.tokenizer, self.onnx_lock, self.db, query, self.settings)
+        thread = SearchThread(self.text_session, self.tokenizer, self.onnx_lock, self.db, query, self.settings)
         thread.results_ready.connect(self.on_search_results)
         thread.error.connect(self.on_search_error)
         thread.finished.connect(
