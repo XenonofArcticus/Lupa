@@ -154,6 +154,13 @@ class Generation:
                 return None
         return data if len(data) == length else None
 
+    def close(self):
+        """Release the open thumbnail packs (they block the publisher's cleanup of retired packs on Windows/SMB)."""
+        with self._lock:
+            for f in self._handles.values():
+                f.close()
+            self._handles.clear()
+
 
 def read_toc(path: Path) -> dict:
     """A pack's table of contents {key: [offset, length]} from its tail: TOC JSON, its length (u64 LE), PACK_MAGIC."""

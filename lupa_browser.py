@@ -1,6 +1,7 @@
-"""lupa-browser: read-only client of the published catalog (docs/PUBLISHING.md). The desktop GUI comes next; for now:
+"""lupa-browser: read-only client of the published catalog (docs/BROWSER.md, docs/PUBLISHING.md).
 
-  python lupa_browser.py status [--publish-dir DIR] [--config browser.toml] [--cache-dir DIR]
+  python lupa_browser.py [gui] [--publish-dir DIR] [--config browser.toml] [--cache-dir DIR]   the desktop app
+  python lupa_browser.py status [same options]
   python lupa_browser.py search "red truck in snow" [-n 20] [--html results.html] [same options]
   python lupa_browser.py search [...]          no query: interactive, the model loads once (blank line quits)
 
@@ -24,12 +25,16 @@ log = logging.getLogger("lupa.client")
 EXIT_OK, EXIT_FAILURE, EXIT_CACHED = 0, 1, 3      # 2 = usage error, from argparse
 
 
-def open_generation(args) -> client.Generation:
+def locate(args) -> tuple[Path | None, Path | None, dict | None]:
+    """(publish_dir, cache_dir, roots) from the options, the settings file, or this program's location."""
     settings = client.load_settings(Path(args.config) if args.config else None)
     publish_dir = (Path(args.publish_dir) if args.publish_dir else settings.publish_dir
                    or client.find_publish_dir(Path(sys.argv[0]).resolve().parent))
-    cache_dir = Path(args.cache_dir) if args.cache_dir else settings.cache_dir
-    return client.open_catalog(publish_dir, cache_dir, settings.roots)
+    return publish_dir, Path(args.cache_dir) if args.cache_dir else settings.cache_dir, settings.roots
+
+
+def open_generation(args) -> client.Generation:
+    return client.open_catalog(*locate(args))
 
 
 def cmd_status(gen: client.Generation, args) -> int:
@@ -85,7 +90,7 @@ def cmd_search(gen: client.Generation, args) -> int:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="lupa-browser", description=__doc__.split("\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("status", "search"):
+    for name in ("gui", "status", "search"):
         p = sub.add_parser(name)
         p.add_argument("--publish-dir")
         p.add_argument("--config")
@@ -94,9 +99,13 @@ def main(argv=None) -> int:
             p.add_argument("query", nargs="?", help="omit for interactive mode")
             p.add_argument("-n", type=int, default=20)
             p.add_argument("--html", help="also write the results as a thumbnail page and open it")
-    args = parser.parse_args(argv)
+    argv = sys.argv[1:] if argv is None else argv
+    args = parser.parse_args(argv if argv and not argv[0].startswith("-") or "-h" in argv else ["gui", *argv])
     logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(asctime)s %(levelname)s %(message)s")
     try:
+        if args.command == "gui":
+            import browser_gui
+            return browser_gui.run(*locate(args), Path(args.config) if args.config else client.user_settings_path())
         gen = open_generation(args)
         return {"status": cmd_status, "search": cmd_search}[args.command](gen, args)
     except client.ClientError as e:

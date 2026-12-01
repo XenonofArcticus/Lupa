@@ -43,14 +43,17 @@ python lupa_index.py scan --config indexer.toml --publish   # the scheduled oper
 On any machine that can read the share, with the indexer switched off:
 
 ```bash
-python lupa_browser.py status --publish-dir \\nas\PhotoSearch
+python lupa_browser.py --publish-dir \\nas\PhotoSearch                      # the desktop app (remembers the share)
 python lupa_browser.py search --publish-dir \\nas\PhotoSearch "dog on the beach"
+python lupa_browser.py search --publish-dir \\nas\PhotoSearch --html r.html    # interactive; thumbnail page per query
+python lupa_browser.py status --publish-dir \\nas\PhotoSearch
 ```
 
 - [docs/INDEXER.md](docs/INDEXER.md) covers commands, exit codes, RAW support, scheduling and the catalog schema.
 - [docs/PUBLISHING.md](docs/PUBLISHING.md) covers the NAS layout, permissions, client caching and offline fallback.
 - `rawpy` (camera RAW) and `pillow-heif` (HEIC) are optional decoders. Without them, those files are reported as ignored.
-- The desktop GUI does not read the published catalog yet; that is the next milestone.
+- [docs/BROWSER.md](docs/BROWSER.md) covers the desktop app, its shortcuts and measured performance.
+- `python main.py` still starts the upstream gallery, which scans folders itself. Faces live only there until they move to the published catalog.
 
 ---
 

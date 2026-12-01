@@ -51,6 +51,31 @@ class CatalogError(RuntimeError):
 
 
 @dataclass(frozen=True)
+class Filters:
+    """Exact filters, applied inside the query (a prefilter for vector search)."""
+    date_from: str = ""                       # YYYY-MM-DD, inclusive (compared with taken_at's local date)
+    date_to: str = ""                         # YYYY-MM-DD, inclusive
+    root_id: str = ""
+    folder: str = ""                          # folder within root_id ('a/b'); '' = the whole root
+    camera: tuple[str, str] | None = None     # (camera_make, camera_model); ('', '') = unknown camera
+
+    def where(self) -> str:
+        clauses = []
+        if self.date_from:
+            clauses.append(f"taken_at >= {sql_str(self.date_from)}")
+        if self.date_to:
+            next_day = datetime.strptime(self.date_to, "%Y-%m-%d") + timedelta(days=1)
+            clauses.append(f"taken_at < {sql_str(f'{next_day:%Y-%m-%d}')}")
+        if self.root_id:
+            clauses.append(f"root_id = {sql_str(self.root_id)}")
+            if self.folder:
+                clauses.append(f"starts_with(rel_path, {sql_str(self.folder.strip('/') + '/')})")
+        if self.camera is not None:
+            clauses.append(f"camera_make = {sql_str(self.camera[0])} AND camera_model = {sql_str(self.camera[1])}")
+        return " AND ".join(clauses)
+
+
+@dataclass(frozen=True)
 class IndexRow:
     asset_id: str
     size: int
@@ -183,14 +208,41 @@ class Catalog:
         return {t for t in _all(self.assets, ["thumb"])["thumb"].to_pylist() if t}
 
     # ── queries ──────────────────────────────────────────────────────────────
-    def search(self, vector: np.ndarray, limit: int = 20) -> list[dict]:
-        """Exact dot-product search over current-recipe vectors; score = cosine similarity."""
-        rows = (self.assets.search(np.asarray(vector, np.float32)).metric("dot")
-                .where(f"vector_recipe = {sql_str(embedding.RECIPE_ID)}", prefilter=True)
+    def search(self, vector: np.ndarray, limit: int = 20, filters: "Filters | None" = None) -> list[dict]:
+        """Exact dot-product search over current-recipe vectors, filters applied first (never top-K-then-filter);
+        score = cosine similarity. Ordered by score, ties by asset_id, so a larger limit extends the same list."""
+        where = " AND ".join(filter(None, [f"vector_recipe = {sql_str(embedding.RECIPE_ID)}",
+                                           (filters or Filters()).where()]))
+        rows = (self.assets.search(np.asarray(vector, np.float32)).metric("dot").where(where, prefilter=True)
                 .select(RESULT_COLUMNS + ["_distance"]).limit(limit).to_list())
         for row in rows:
             row["score"] = 1.0 - row.pop("_distance")
-        return rows
+        return sorted(rows, key=lambda r: (-r["score"], r["asset_id"]))
+
+    def browse(self, filters: "Filters | None" = None) -> pa.Table:
+        """The gallery: every matching asset, newest first, ties by asset_id.
+        ponytail: loads the browse columns of all matches (~150 B/asset); page through LanceDB past ~1M assets."""
+        query = self.assets.search().select(RESULT_COLUMNS)
+        if where := (filters or Filters()).where():
+            query = query.where(where)
+        table = query.limit(max(self.assets.count_rows(), 1)).to_arrow()
+        return table.sort_by([("taken_at", "descending"), ("asset_id", "ascending")])
+
+    def asset(self, asset_id: str, vector: bool = False) -> dict | None:
+        columns = [f.name for f in ASSETS if vector or f.name != "vector"]
+        rows = self.assets.search().where(f"asset_id = {sql_str(asset_id)}").select(columns).limit(1).to_list()
+        return rows[0] if rows else None
+
+    def facets(self) -> dict:
+        """Filter choices with counts: cameras (make, model), folders (root_id, folder incl. ancestors), date range."""
+        t = _all(self.assets, ["root_id", "rel_path", "camera_make", "camera_model", "taken_at"])
+        folders = Counter()
+        for root_id, rel_path in zip(t["root_id"].to_pylist(), t["rel_path"].to_pylist()):
+            parts = rel_path.split("/")[:-1]
+            folders.update((root_id, "/".join(parts[:i])) for i in range(len(parts) + 1))
+        dates = [d for d in t["taken_at"].to_pylist() if d]
+        return {"cameras": Counter(zip(t["camera_make"].to_pylist(), t["camera_model"].to_pylist())),
+                "folders": folders, "dates": (min(dates)[:10], max(dates)[:10]) if dates else ("", "")}
 
     def verify(self, configured_roots) -> tuple[list[str], dict]:
         problems = []

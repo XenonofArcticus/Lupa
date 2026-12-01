@@ -1,0 +1,114 @@
+# Desktop browser
+
+`python lupa_browser.py` opens the desktop app on the published catalog. It never writes to the share or to the photos: originals are only opened, in the app or in your default viewer.
+
+## Starting
+
+The catalog folder on the share (the one holding `generations` and `blobs`) is found in this order:
+1. `--publish-dir`.
+2. `publish_dir` in `browser.toml`, either the file given with `--config` or the per-user one (see [PUBLISHING.md](PUBLISHING.md#clients)).
+3. Walking up from the program's location, for a copy launched from the share.
+4. Otherwise, asking. The first run shows a folder picker and saves the choice in the per-user `browser.toml`.
+
+```text
+python lupa_browser.py                                   # GUI (same as: python lupa_browser.py gui)
+python lupa_browser.py --publish-dir \\nas\PhotoSearch   # GUI on an explicit share
+python lupa_browser.py search --html results.html        # command-line search, interactive
+```
+
+**First run on a machine:** the app downloads the search model (about 1.1 GB) into the local cache. Browsing works meanwhile. Search becomes available once the model has loaded, which takes about 10–15 s per session. Loading starts on the first keystroke in the search box, or 3 s after the gallery appears.
+
+**Missing originals:** each photo is opened from its root's published share path, so if a laptop reaches the photos somewhere else, map the root in `browser.toml`:
+
+```toml
+[roots]
+family = 'P:\Family'
+```
+
+## Using it
+
+- **Gallery:** every photo, newest first, grouped by day. Rows are justified to the window width, and the day being scrolled through stays pinned at the top. Ctrl+wheel changes the thumbnail size.
+- **Search:** type a description such as "snowy mountain road" or "birthday cake with candles". Results appear after a short pause or on Enter, best match first.
+  - More results load as you scroll; there is no fixed cap.
+  - Past searches are offered as you type. They are stored only on this computer.
+  - Clear the box to return to the gallery.
+- **Filters:** a date range, a folder (including its subfolders), and a camera. They apply to the gallery and to searches.
+  - In a search, filters restrict what is ranked, rather than being applied to an already-cut top list.
+  - The folder box accepts typing to find a folder.
+  - Reset clears the search and all filters.
+- **Viewer:** click a photo or press Enter. The thumbnail shows at once, then the original replaces it once loaded. For camera RAW files, the original is the full-size JPEG preview embedded in the file.
+  - Wheel to zoom, drag to pan, double-click to switch between fit and 100 %.
+  - The side panel shows the date and its source, camera, size, folder, location and original path.
+  - Back returns to the same search, filters and position.
+- **Find similar:** shows photos that look like the one in the viewer, using its stored embedding. No model is needed for this.
+- **Warnings:** a yellow banner appears in two cases.
+  - The share is unavailable or invalid: the app then shows the last catalog it downloaded, and thumbnails may be missing.
+  - A photo root cannot be reached from this computer: originals there cannot be opened.
+- **Reloading:** F5 re-opens the catalog, picking up a newer generation.
+
+| Keys | Where | Action |
+|---|---|---|
+| Ctrl+F, Ctrl+L | anywhere | focus the search box |
+| arrows, Home, End | gallery | move the selection |
+| Enter | gallery | open the selected photo |
+| Ctrl+wheel | gallery | thumbnail size |
+| Left / Right | viewer | previous / next photo in the current list |
+| F / 1 | viewer | fit / actual size |
+| O | viewer | open the original in the default app |
+| S | viewer | find similar photos |
+| Esc, Backspace | viewer | back to the gallery |
+| F5 | anywhere | reload the catalog |
+
+## How it stays fast
+
+- **No per-photo objects:** there are no widgets or decoded images per photo. The grid keeps tile positions in numpy arrays and paints only the visible rows.
+- **Thumbnails:** they are read from the share's packs (one open handle per pack) and decoded on 4 background threads.
+  - Visible rows come first, then one screen below and above.
+  - Requests that have scrolled out of view are dropped before they touch the share.
+  - Decoded thumbnails stay in a 256 MB memory cache.
+- **Catalog queries:** they run on one background worker, against the local verified copy of the catalog.
+- **The UI thread:** loading the model and decoding originals both run off it as well.
+
+## Measured performance
+
+Laptop: Windows 11, NVMe SSD, Quadro RTX 3000.
+
+**Real NAS catalog, 9,427 photos over SMB:**
+- the gallery is up in about 0.3 s from the local cache;
+- the first screen of thumbnails arrives 0.4 s after that;
+- jumping to the middle of the timeline fills the screen in 0.6 s;
+- a text search (once the model is loaded) shows results with thumbnails in 0.9 s;
+- the CR2 original opens in the viewer.
+
+**Synthetic catalogs** (`tools/bench_browser.py`: random vectors, dates spread over 20 years, local share; times in seconds):
+
+| Assets | Gallery first screen | Gallery query | Exact search, top 200 (filtered by year or camera) | Relayout on resize | Paint one screen | Process memory |
+|---|---|---|---|---|---|---|
+| 10,000 | 0.16 | 0.011 | 0.04 (0.04) | 0.02 | 7 ms | 201 MB |
+| 100,000 | 0.65 | 0.10 | 0.19 (0.19–0.23) | 0.06 | 9 ms | 287 MB |
+| 500,000 | 2.2 | 0.71 | 1.05 (1.02–1.21) | 0.70 | 9 ms | 417 MB |
+
+**Reading the numbers against the handoff's provisional targets:**
+- **Gallery first screen within 2 s:** met up to well past 100k photos. It is at the limit around 500k.
+- **Warm search within 1 s at 100k:** met with 0.2 s.
+- **Search above roughly 400k:** exact search is a brute-force scan that grows linearly with the number of photos. Past this size an ANN index becomes worthwhile.
+- **Filter lists at 500k:** the folder and camera choices take 1.6 s to compute. They fill in after the gallery is already showing.
+
+## Manual smoke test
+
+1. Start with a fresh per-user cache: the gallery appears, and the status bar shows the photo count and publication time.
+2. Scroll quickly through several years. Placeholders fill in with thumbnails, the pinned day heading follows, and memory stays bounded.
+3. Ctrl+wheel to zoom the grid, then resize the window. Rows re-justify.
+4. Search for something concrete, scroll to load more results, open a result, step with Left/Right, and press Esc. The same search and position are still there.
+5. Set a date range, then a folder, then a camera. The gallery and the search both narrow. Reset restores everything.
+6. In the viewer: zoom, pan, 100 %, Open original, Show in folder, Find similar.
+7. Disconnect from the share (or rename the catalog folder), then press F5. A banner says the cached catalog is shown, and browsing still works.
+8. Point a root in `browser.toml` at a missing path. The banner names the offline root, and the viewer shows the thumbnail with "Original unavailable".
+
+## Not yet
+
+- People/face clusters, the map, OCR and duplicate grouping (step 5).
+- Packaged executables to run from the share without Python (step 6).
+- Multi-select and actions on several photos.
+- An approximate-nearest-neighbour (ANN) index for very large catalogs.
+- The upstream gallery (`python main.py`) is still in the tree: it scans folders itself and does not use the published catalog.
