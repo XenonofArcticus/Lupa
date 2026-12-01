@@ -1,8 +1,10 @@
 """Headless incremental indexer: configured roots -> local working catalog. No Qt, no display, no event loop.
 
-One run: enumerate every root (size + mtime_ns) -> diff against the catalog -> adopt unambiguous moves by content
-hash -> read once, hash, extract metadata, decode, embed new/changed files -> remove catalog rows only for roots whose
-enumeration completed, behind a mass-removal guard. Originals are only ever opened for reading.
+One run: apply people edits -> enumerate every root (size + mtime_ns) -> diff against the catalog -> adopt
+unambiguous moves by content hash -> read once, hash, extract metadata, decode, embed new/changed files and derive
+their thumbnail, duplicate signature, faces and text (also for unchanged files missing one) -> remove catalog rows only
+for roots whose enumeration completed, behind a mass-removal guard -> place names, duplicate groups. Originals are only
+ever opened for reading.
 """
 import fnmatch
 import hashlib
@@ -23,9 +25,11 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+import derive
 import embedding
+import faces
 import metadata
-from catalog import Catalog, ErrorRow, IndexRow, error_key, now_utc
+from catalog import DUPLICATES, PEOPLE, Catalog, DerivedRow, ErrorRow, IndexRow, error_key, now_utc
 from config import Config, Root
 
 try:
@@ -95,14 +99,15 @@ class RootScan:
 
 @dataclass(frozen=True)
 class Work:
-    kind: str                                                # new | changed | recipe | thumb
+    kind: str                                                # new | changed | recipe | derive
     found: Found
     row: IndexRow | None
+    derived: DerivedRow | None = None
 
 
 @dataclass
 class Result:
-    status: str                                              # decoded | touched | thumbed | failed
+    status: str                                              # decoded | derived | touched | failed
     work: Work
     size: int = 0
     mtime_ns: int = 0
@@ -112,6 +117,7 @@ class Result:
     thumb: str = ""
     stage: str = ""
     error: str = ""
+    derived: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -238,16 +244,48 @@ def _thumbnail(image: Image.Image, thumbs_dir: Path, digest: str) -> str:
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp = path.with_name(f".{uuid.uuid4().hex}.tmp")
             image.save(tmp, "WEBP", quality=80, method=4)
-            os.replace(tmp, path)
+            try:
+                os.replace(tmp, path)
+            except OSError:          # Windows: an identical file (same content) written by another worker just now
+                tmp.unlink(missing_ok=True)
+                if not path.exists():
+                    raise
     except Exception as e:
         log.warning("thumbnail failed for %s: %s", digest, e)
         return ""
     return key
 
 
-def _prepare(work: Work, full: bool, thumbs_dir: Path) -> Result:
+def _derive(image, digest: str, previous: DerivedRow | None, face_model, ocr_engine, retry: bool) -> dict:
+    """Derived data from the decoded, oriented image (before the thumbnail shrinks it). Absent keys keep what is
+    stored. A failing part never costs the file its embedding: it is recorded as done with an error (recipe + '!'),
+    logged, and retried only with --retry-errors or a new recipe."""
+    fresh = previous is None or previous.content_hash != digest
+    out = {"sig": derive.signature(image), "fresh": fresh}
+    for key, model, recipe, done in (("faces", face_model, faces.FACES_RECIPE, previous and previous.faces),
+                                     ("text", ocr_engine, derive.OCR_RECIPE, previous and previous.ocr)):
+        done = "" if fresh else done
+        if model is None or done == recipe or (done == recipe + "!" and not retry):
+            continue
+        try:
+            out[key], out[key + "_recipe"] = model(image), recipe
+        except Exception as e:
+            log.warning("%s failed: %s: %s", "face detection" if key == "faces" else "text recognition",
+                        type(e).__name__, e)
+            out[key], out[key + "_recipe"] = ([] if key == "faces" else ""), recipe + "!"
+    return out
+
+
+def _stale(previous: DerivedRow | None, digest: str, wants: dict, retry: bool) -> bool:
+    if previous is None or previous.content_hash != digest:
+        return True
+    return any(recipe and done != recipe and (done != recipe + "!" or retry)
+               for done, recipe in ((previous.faces, wants.get("faces")), (previous.ocr, wants.get("ocr"))))
+
+
+def _prepare(work: Work, full: bool, thumbs_dir: Path, face_model=None, ocr_engine=None, retry=False) -> Result:
     """Worker thread: read once, hash, then (unless only the timestamp changed) extract metadata, decode, embed-ready
-    tensor and thumbnail, all from the same bytes."""
+    tensor, derived data and thumbnail, all from the same bytes. 'derive' work skips metadata and embedding."""
     stage = "read"
     try:
         data, size, mtime_ns = _read(work.found.path)
@@ -257,9 +295,11 @@ def _prepare(work: Work, full: bool, thumbs_dir: Path) -> Result:
             return Result("touched", work, size, mtime_ns, digest)
         stage = "decode"
         ext = os.path.splitext(work.found.rel_path)[1].lower()
-        if work.kind == "thumb":
+        if work.kind == "derive":
             image = embedding.load_image(io.BytesIO(data), raw=ext in RAW_EXTS)
-            return Result("thumbed", work, size, mtime_ns, digest, thumb=_thumbnail(image, thumbs_dir, digest))
+            derived = _derive(image, digest, work.derived, face_model, ocr_engine, retry)
+            return Result("derived", work, size, mtime_ns, digest, thumb=_thumbnail(image, thumbs_dir, digest),
+                          derived=derived)
         sidecar = _sidecar(work.found.sidecar)
         if ext in RAW_EXTS:
             preview = embedding.open_raw_preview(io.BytesIO(data))
@@ -271,7 +311,9 @@ def _prepare(work: Work, full: bool, thumbs_dir: Path) -> Result:
                 meta = metadata.extract(img, mtime_ns, sidecar)
                 image = embedding.oriented_rgb(img)
         tensor = embedding.to_tensor(image)
-        return Result("decoded", work, size, mtime_ns, digest, meta, tensor, _thumbnail(image, thumbs_dir, digest))
+        derived = _derive(image, digest, work.derived, face_model, ocr_engine, retry)
+        return Result("decoded", work, size, mtime_ns, digest, meta, tensor, _thumbnail(image, thumbs_dir, digest),
+                      derived=derived)
     except Exception as e:  # one bad file must never stop the run
         return Result("failed", work, stage=stage, error=f"{type(e).__name__}: {e}")
 
@@ -289,9 +331,11 @@ def _error_row(root_id, rel_path, size, mtime_ns, stage, message, previous: Erro
             "first_seen": previous.first_seen if previous else now, "last_seen": now}
 
 
-def plan(scans: dict[str, RootScan], existing: dict, prev_errors: dict, opts: Options):
-    """Diff enumeration against the catalog: (work items, missing rows of completely scanned roots, counts)."""
-    work, counts = [], Counter()
+def plan(scans: dict[str, RootScan], existing: dict, prev_errors: dict, opts: Options, derived: dict | None = None,
+         wants: dict | None = None):
+    """Diff enumeration against the catalog: (work items, missing rows of completely scanned roots, counts).
+    derived: asset_id -> DerivedRow; wants: recipes of the derived data this run produces ({"faces": ..., "ocr": ...})."""
+    work, counts, derived, wants = [], Counter(), derived or {}, wants or {}
     for rs in scans.values():
         for f in rs.files:
             row = existing.get((f.root_id, f.rel_path))
@@ -302,11 +346,12 @@ def plan(scans: dict[str, RootScan], existing: dict, prev_errors: dict, opts: Op
             elif row is None:
                 work.append(Work("new", f, None))
             elif opts.full or (row.size, row.mtime_ns) != (f.size, f.mtime_ns):
-                work.append(Work("changed", f, row))
+                work.append(Work("changed", f, row, derived.get(row.asset_id)))
             elif row.vector_recipe != embedding.RECIPE_ID:
-                work.append(Work("recipe", f, row))
-            elif row.thumb != thumb_key(row.content_hash):
-                work.append(Work("thumb", f, row))
+                work.append(Work("recipe", f, row, derived.get(row.asset_id)))
+            elif (row.thumb != thumb_key(row.content_hash)
+                  or _stale(derived.get(row.asset_id), row.content_hash, wants, opts.retry_errors)):
+                work.append(Work("derive", f, row, derived.get(row.asset_id)))
             else:
                 counts["unchanged"] += 1
     missing = {key: row for key, row in existing.items()
@@ -318,10 +363,99 @@ def mass_removal(n_remove: int, n_root: int) -> bool:
     return n_remove >= MASS_REMOVAL_MIN and n_remove > MASS_REMOVAL_FRACTION * n_root
 
 
-def scan(cfg: Config, catalog: Catalog | None, image_session, opts: Options = Options()) -> dict:
-    """One indexing run. `catalog` may be None only for a dry run against a catalog that does not exist yet."""
+def apply_people_edits(edits_dir: Path, catalog: Catalog) -> tuple[faces.People, int]:
+    """Merge the browser's people edit files into the catalog, then move them to applied/."""
+    people = faces.People.from_tables(catalog.face_state(), catalog.people_table())
+    edits = faces.pending_edits(edits_dir)
+    if edits:
+        changed = set()
+        for _, ops in edits:
+            changed |= people.apply(ops)
+        catalog.update_faces([{"face_id": f, "cluster": people.faces[f].cluster, "person": people.faces[f].person,
+                               "confirmed": people.faces[f].confirmed} for f in sorted(changed)])
+        catalog.replace_table(catalog.people, PEOPLE, [{"person_id": p, "name": n} for p, n in people.names.items()])
+        (edits_dir / "applied").mkdir(exist_ok=True)
+        for path, _ in edits:
+            os.replace(path, edits_dir / "applied" / path.name)
+        log.info("applied %d people edit file(s): %d face(s) changed", len(edits), len(changed))
+    return people, len(edits)
+
+
+def _write_derived(catalog: Catalog, items, clusterer, sigs: derive.SigIndex, old_faces: dict, counts: Counter):
+    """Faces (clustered now), text, duplicate links and the derived record of one flush. items: (asset_id, Result)."""
+    rows, face_rows, vectors, texts, edges = [], [], [], [], []
+    replaced = {"faces": [], "ocr": [], "sig": []}
+    for asset_id, r in items:
+        d, prev = r.derived, r.work.derived
+        if d["fresh"] or "faces" in d:
+            replaced["faces"].append(asset_id)
+        if d["fresh"] or "text" in d:
+            replaced["ocr"].append(asset_id)
+        replaced["sig"].append(asset_id)
+        before = [] if d["fresh"] else old_faces.get(asset_id, [])   # same photo, new face recipe: keep who is who
+        for box, score, vector, groupable in d.get("faces", []):
+            match = max(before, key=lambda f: faces.iou(f.box, box), default=None)
+            if match is not None and (match.cluster or match.person) and faces.iou(match.box, box) >= 0.5:
+                cluster, person, confirmed = match.cluster, match.person, match.confirmed
+                if clusterer and cluster:
+                    clusterer.join(cluster, vector)
+            else:
+                cluster = clusterer.assign(vector) if groupable and clusterer else ""
+                person, confirmed = (clusterer.person_of.get(cluster, "") if clusterer else ""), False
+            face_id = faces.new_id()
+            face_rows.append({"face_id": face_id, "asset_id": asset_id, "box": box, "score": score,
+                              "cluster": cluster, "person": person, "confirmed": confirmed})
+            vectors.append({"face_id": face_id, "asset_id": asset_id, "vector": vector.tolist()})
+        counts["faces_found"] += len(d.get("faces", []))
+        counts["faces_failed"] += d.get("faces_recipe", "").endswith("!")
+        counts["text_failed"] += d.get("text_recipe", "").endswith("!")
+        if d.get("text"):
+            texts.append({"asset_id": asset_id, "text": d["text"]})
+            counts["texts_found"] += 1
+        edges.extend({"a": asset_id, "b": other, "score": score} for other, score in sigs.add(asset_id, d["sig"]))
+        rows.append({"asset_id": asset_id, "content_hash": r.digest, "sig": d["sig"],
+                     "faces": d.get("faces_recipe", "" if d["fresh"] else prev.faces),
+                     "ocr": d.get("text_recipe", "" if d["fresh"] else prev.ocr)})
+    catalog.put_derived(rows, face_rows, vectors, texts, edges, replaced)
+
+
+def _with_places(rows: list[dict]):
+    located = [row for row in rows if row.get("gps_lat") is not None and row.get("gps_lon") is not None]
+    for row in rows:
+        row.update(place_city="", place_region="", place_cc="")
+    for row, (city, region, cc) in zip(located, derive.places([(r["gps_lat"], r["gps_lon"]) for r in located])):
+        row.update(place_city=city, place_region=region, place_cc=cc)
+
+
+def backfill_places(catalog: Catalog) -> int:
+    t = (catalog.assets.search().where("gps_lat IS NOT NULL AND gps_lon IS NOT NULL AND place_cc = ''")
+         .select(["asset_id", "gps_lat", "gps_lon"]).limit(max(catalog.assets.count_rows(), 1)).to_arrow())
+    rows = [{"asset_id": a, "gps_lat": la, "gps_lon": lo}
+            for a, la, lo in zip(t["asset_id"].to_pylist(), t["gps_lat"].to_pylist(), t["gps_lon"].to_pylist())]
+    _with_places(rows)
+    rows = [{k: r[k] for k in ("asset_id", "place_city", "place_region", "place_cc")} for r in rows if r["place_cc"]]
+    catalog.update_assets(rows)
+    return len(rows)
+
+
+def rebuild_duplicates(catalog: Catalog) -> int:
+    """Duplicate groups from the links; rewrites the (small) published table only when it changed."""
+    t = catalog.asset_columns(["asset_id", "taken_at_source", "width", "height", "media_type", "rel_path", "taken_at",
+                               "content_hash"])
+    info = {row[0]: row[1:] for row in zip(*(t[c].to_pylist() for c in t.column_names))}
+    rows = derive.duplicate_groups(catalog.edges(), info)
+    catalog.replace_table(catalog.duplicates, DUPLICATES, rows)
+    return sum(r["primary"] for r in rows)
+
+
+def scan(cfg: Config, catalog: Catalog | None, image_session, opts: Options = Options(), face_model=None,
+         ocr_engine=None) -> dict:
+    """One indexing run. `catalog` may be None only for a dry run against a catalog that does not exist yet.
+    face_model / ocr_engine: faces.FaceModel / derive.Ocr (or stand-ins); None leaves that derived data alone."""
     started, t0 = now_utc(), time.monotonic()
     run_id = f"{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}-{uuid.uuid4().hex[:6]}"
+    people, n_edits = (apply_people_edits(cfg.edits_dir, catalog) if catalog is not None and not opts.dry_run
+                       else (None, 0))
     scans = {root.id: enumerate_root(root, cfg.exclude, cfg.index_paired_raw) for root in cfg.roots}
     for root in cfg.roots:
         rs = scans[root.id]
@@ -331,7 +465,9 @@ def scan(cfg: Config, catalog: Catalog | None, image_session, opts: Options = Op
 
     existing = catalog.index_rows() if catalog else {}
     prev_errors = catalog.error_rows() if catalog else {}
-    work, missing, counts = plan(scans, existing, prev_errors, opts)
+    wants = {"faces": faces.FACES_RECIPE if face_model else "", "ocr": derive.OCR_RECIPE if ocr_engine else ""}
+    work, missing, counts = plan(scans, existing, prev_errors, opts, catalog.derived_rows() if catalog else {}, wants)
+    counts["people_edits"] = n_edits
     root_sizes = Counter(root_id for root_id, _ in existing)
     configured = {root.id for root in cfg.roots}
     orphaned = Counter(root_id for root_id, _ in existing if root_id not in configured)
@@ -345,12 +481,20 @@ def scan(cfg: Config, catalog: Catalog | None, image_session, opts: Options = Op
         return _summary(run_id, started, t0, t_enum, time.monotonic(), cfg, opts, scans, counts, orphaned)
 
     now, thumbs_dir = now_utc(), cfg.work_dir / "thumbnails"
-    pending = {"assets": [], "updates": [], "thumbs": [], "errors": [], "resolved": []}
+    pending = {"assets": [], "updates": [], "thumbs": [], "errors": [], "resolved": [], "derived": []}
+    clusterer = (faces.Clusterer(*catalog.cluster_vectors(), people.cluster_persons()) if face_model and work
+                 else None)
+    sigs = derive.SigIndex(*catalog.signatures()) if work else None
+    old_faces = defaultdict(list)
+    for face in (people.faces.values() if people and work else ()):
+        old_faces[face.asset_id].append(face)
 
     def flush():
+        _with_places(pending["assets"])
         catalog.upsert_assets(pending["assets"])
         catalog.update_assets(pending["updates"])           # location columns (moves, touched files)
         catalog.update_assets(pending["thumbs"])            # thumbnail backfill
+        _write_derived(catalog, pending["derived"], clusterer, sigs, old_faces, counts)
         catalog.put_errors(pending["errors"])
         catalog.delete_errors(pending["resolved"])
         for rows in pending.values():
@@ -382,7 +526,8 @@ def scan(cfg: Config, catalog: Catalog | None, image_session, opts: Options = Op
             counts["moved"] = len(adopted)
 
         for done, chunk in enumerate(batched(work, cfg.batch_size), 1):
-            results = list(pool.map(lambda w: _prepare(w, opts.full, thumbs_dir), chunk))
+            results = list(pool.map(lambda w: _prepare(w, opts.full, thumbs_dir, face_model, ocr_engine,
+                                                       opts.retry_errors), chunk))
             decoded = [r for r in results if r.status == "decoded"]
             if decoded:
                 vectors = embedding.encode_images(image_session, np.stack([r.tensor for r in decoded]))
@@ -394,6 +539,7 @@ def scan(cfg: Config, catalog: Catalog | None, image_session, opts: Options = Op
                     pending["assets"].append({**_location(f, r.size, r.mtime_ns, asset_id), "content_hash": r.digest,
                                               **r.meta, "vector": vector.tolist(),
                                               "vector_recipe": embedding.RECIPE_ID, "indexed_at": now, "thumb": r.thumb})
+                    pending["derived"].append((asset_id, r))
                     counts[r.work.kind] += 1
             for r in results:
                 f, key = r.work.found, error_key(r.work.found.root_id, r.work.found.rel_path)
@@ -408,9 +554,12 @@ def scan(cfg: Config, catalog: Catalog | None, image_session, opts: Options = Op
                 if r.status == "touched":
                     pending["updates"].append(_location(f, r.size, r.mtime_ns, r.work.row.asset_id))
                     counts["touched"] += 1
-                elif r.status == "thumbed" and r.thumb:
-                    pending["thumbs"].append({"asset_id": r.work.row.asset_id, "thumb": r.thumb})
-                    counts["thumbnails"] += 1
+                elif r.status == "derived":
+                    if r.thumb and r.thumb != r.work.row.thumb:
+                        pending["thumbs"].append({"asset_id": r.work.row.asset_id, "thumb": r.thumb})
+                        counts["thumbnails"] += 1
+                    pending["derived"].append((r.work.row.asset_id, r))
+                    counts["derived"] += 1
             if sum(map(len, pending.values())) >= FLUSH_ROWS:
                 flush()
                 log.info("processed %d/%d files", min(done * cfg.batch_size, len(work)), len(work))
@@ -432,6 +581,8 @@ def scan(cfg: Config, catalog: Catalog | None, image_session, opts: Options = Op
              if (parts := key.split(":", 1))[0] in scans and scans[parts[0]].status == "ok"
              and parts[1] not in scans[parts[0]].seen]
     catalog.delete_errors(stale)
+    counts["places_named"] = backfill_places(catalog)
+    counts["duplicate_groups"] = rebuild_duplicates(catalog)
 
     catalog.write_manifest(last_run=run_id)
     if work or missing or counts["moved"] or stale:
@@ -448,7 +599,7 @@ def _summary(run_id, started, t0, t_enum, t_proc, cfg, opts, scans, counts, orph
         "roots": {root.id: {"status": scans[root.id].status, "path": str(root.path),
                             "image_files": len(scans[root.id].files), "enumeration_errors": len(scans[root.id].errors)}
                   for root in cfg.roots},
-        "counts": dict(counts), "ignored_extensions": dict(ignored.most_common()),
+        "counts": {k: v for k, v in counts.items() if v}, "ignored_extensions": dict(ignored.most_common()),
         "orphaned_roots": dict(orphaned),
         "seconds": {"enumerate": round(t_enum - t0, 2), "process": round(t_proc - t_enum, 2),
                     "reconcile": round(end - t_proc, 2), "total": round(end - t0, 2)},

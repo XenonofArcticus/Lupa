@@ -5,6 +5,7 @@ version = 1
 [catalog]
 work_dir = 'D:\PhotoSearchWork'          # LOCAL disk: working catalog, thumbnails, lock file, run logs. Never a share.
 publish_dir = '\\nas\PhotoSearch'        # where `publish` / `scan --publish` put generations for clients
+# people_edits = '\\nas\PhotoSearchEdits' # where browsers drop names given to people (default: work_dir/people-edits)
 
 [models]
 dir = 'models'                           # image_encoder.onnx, text_encoder.onnx, tokenizer.json
@@ -15,6 +16,8 @@ batch_size = 16                          # images per encoder call
 workers = 4                              # parallel file reads + decodes (hides SMB latency)
 # exclude = ['*.tmp', 'Private']         # extra name patterns, added to the built-in NAS/OS housekeeping excludes
 # index_paired_raw = true                # also index a RAW whose same-named JPEG/HEIC is next to it (default: skip)
+# faces = false                          # detect and group faces (default: true; needs models/buffalo_sc)
+# ocr = true                             # recognise text in photos (default: false; ~0.5 s of CPU per photo)
 
 # Root ids are stored in the catalog with each file's path relative to the root; absolute paths never are.
 # Changing a root's path (new drive letter, UNC server name) needs no re-embedding. Changing its id does.

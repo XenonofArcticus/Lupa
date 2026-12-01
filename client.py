@@ -30,7 +30,7 @@ PROTOCOL = 2                      # compared with a manifest's min_client
 PACK_MAGIC = b"LUPAPAK1"          # last 8 bytes of a thumbnail pack (publish._write_pack)
 SHA256 = re.compile(r"[0-9a-f]{64}")
 KEEP_CACHED = 2
-SETTINGS_KEYS = {"version", "publish_dir", "cache_dir", "roots"}
+SETTINGS_KEYS = {"version", "publish_dir", "cache_dir", "roots", "people_edits"}
 
 
 class ClientError(RuntimeError):
@@ -70,10 +70,11 @@ class Settings:
     publish_dir: Path | None = None
     cache_dir: Path | None = None
     roots: dict | None = None      # root id -> path on this machine, overriding the published share paths
+    people_edits: Path | None = None   # where naming people saves its edits for the indexer (None: naming off)
 
 
 def load_settings(path: Path | None = None) -> Settings:
-    """browser.toml (all keys optional): version = 1, publish_dir, cache_dir, [roots] id = 'path'."""
+    """browser.toml (all keys optional): version = 1, publish_dir, cache_dir, people_edits, [roots] id = 'path'."""
     path = path or user_settings_path()
     if not path.is_file():
         return Settings()
@@ -86,7 +87,8 @@ def load_settings(path: Path | None = None) -> Settings:
     if raw.get("version", 1) != 1:
         raise ClientError(f"{path}: version must be 1")
     return Settings(Path(raw["publish_dir"]) if "publish_dir" in raw else None,
-                    Path(raw["cache_dir"]) if "cache_dir" in raw else None, dict(raw.get("roots", {})))
+                    Path(raw["cache_dir"]) if "cache_dir" in raw else None, dict(raw.get("roots", {})),
+                    Path(raw["people_edits"]) if "people_edits" in raw else None)
 
 
 def find_publish_dir(start: Path, levels: int = 5) -> Path | None:

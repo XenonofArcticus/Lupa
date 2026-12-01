@@ -18,6 +18,8 @@ python lupa_browser.py search --html results.html        # command-line search, 
 
 **First run on a machine:** the app downloads the search model (about 1.1 GB) into the local cache. Browsing works meanwhile. Search becomes available once the model has loaded, which takes about 10–15 s per session. Loading starts on the first keystroke in the search box, or 3 s after the gallery appears.
 
+**Naming people** needs a folder that the indexer reads names from: its `people_edits` setting, which defaults to `work_dir/people-edits` on the indexing machine. Point the browser at it with `people_edits = '...'` in `browser.toml` or `--people-edits DIR`. Without it, people and names are shown but cannot be changed.
+
 **Missing originals:** each photo is opened from its root's published share path, so if a laptop reaches the photos somewhere else, map the root in `browser.toml`:
 
 ```toml
@@ -29,10 +31,20 @@ family = 'P:\Family'
 
 - **Gallery:** every photo, newest first, grouped by day. Rows are justified to the window width, and the day being scrolled through stays pinned at the top. Ctrl+wheel changes the thumbnail size.
 - **Search:** type a description such as "snowy mountain road" or "birthday cake with candles". Results appear after a short pause or on Enter, best match first.
+  - Parts of a query that the catalog knows exactly become filters. The line under the search box shows how the query was understood:
+
+    | You type | It becomes |
+    |---|---|
+    | a person's name | photos showing that person (several names: all of them) |
+    | `2018`, `June 2018` | taken in that year or month |
+    | `in`, `at`, `near` or `from` + a place name (city, region, country) | taken there, from the GPS position. A place name alone works too. |
+    | `"home depot"` (in quotes) | those words appear in the photo (recognised text) or in its file path |
+
+    For example, `Ann at the beach 2018` shows photos of Ann from 2018, ranked by "the beach". A name alone (`Ann`) shows all of her photos by date. Words that are not recognised stay part of the visual search.
   - More results load as you scroll; there is no fixed cap.
   - Past searches are offered as you type. They are stored only on this computer.
   - Clear the box to return to the gallery.
-- **Filters:** a date range, a folder (including its subfolders), and a camera. They apply to the gallery and to searches.
+- **Filters:** a date range, a folder (including its subfolders), a camera and a place. They apply to the gallery and to searches.
   - In a search, filters restrict what is ranked, rather than being applied to an already-cut top list.
   - The folder box accepts typing to find a folder.
   - Reset clears the search and all filters.
@@ -40,7 +52,13 @@ family = 'P:\Family'
   - Wheel to zoom, drag to pan, double-click to switch between fit and 100 %.
   - The side panel shows the date and its source, camera, size, folder, location and original path.
   - Back returns to the same search, filters and position.
+  - The side panel also lists the people in the photo (a name links to all their photos; "suggested" marks a name the indexer inferred), the place, text recognised in the photo, and the other files of the same photo.
 - **Find similar:** shows photos that look like the one in the viewer, using its stored embedding. No model is needed for this.
+- **People:** named people first, then unnamed groups of similar faces with at least 3 photos, largest first.
+  - Double-click a group for its photos; select several (Ctrl+click) and press **Show photos** for photos showing all of them. The active people filters appear as buttons under the search box; click one to remove it.
+  - **Name…** names a group (or renames a person; an existing name merges the two). In the viewer, "name…" names a single face and "not them" removes a wrong one.
+  - Changes show at once on this computer and reach every other browser after the indexer's next run and publish.
+- **Copies:** files that are the same photo (copied, resized, exported from RAW, rotated) appear once, marked "+N". Tick **Copies** to show every file.
 - **Warnings:** a yellow banner appears in two cases.
   - The share is unavailable or invalid: the app then shows the last catalog it downloaded, and thumbnails may be missing.
   - A photo root cannot be reached from this computer: originals there cannot be opened.
@@ -94,6 +112,17 @@ Laptop: Windows 11, NVMe SSD, Quadro RTX 3000.
 - **Search above roughly 400k:** exact search is a brute-force scan that grows linearly with the number of photos. Past this size an ANN index becomes worthwhile.
 - **Filter lists at 500k:** the folder and camera choices take 1.6 s to compute. They fill in after the gallery is already showing.
 
+**People, text and copies.** Synthetic face tables, timed on the same laptop:
+
+| Faces (photos) | Load faces and names | Group for the People view | Photos of one person | Per-photo face index |
+|---|---|---|---|---|
+| 150,000 (100k) | 1.0 s | 0.7 s | 0.02 s | 0.3 s |
+| 750,000 (500k) | 4.3 s | 4.1 s | 0.09 s | 1.5 s |
+
+- **Off the UI thread:** all of this runs on the catalog worker after the gallery is up, and again after a naming edit.
+- **Filters as id lists:** a person or text filter becomes a list of asset ids. At 100k photos, a search restricted to 5,000 of them took 0.36 s, against 0.19 s unrestricted, and to 20,000 of them 0.83 s.
+- **Duplicates:** the duplicate groups are loaded before the first gallery query. The table is small: one row per file that has a copy.
+
 ## Manual smoke test
 
 1. Start with a fresh per-user cache: the gallery appears, and the status bar shows the photo count and publication time.
@@ -104,10 +133,16 @@ Laptop: Windows 11, NVMe SSD, Quadro RTX 3000.
 6. In the viewer: zoom, pan, 100 %, Open original, Show in folder, Find similar.
 7. Disconnect from the share (or rename the catalog folder), then press F5. A banner says the cached catalog is shown, and browsing still works.
 8. Point a root in `browser.toml` at a missing path. The banner names the offline root, and the viewer shows the thumbnail with "Original unavailable".
+9. Open People: groups show face crops. Double-click one; the gallery shows that person's photos and a removable filter button.
+10. With `people_edits` set: name a group, then rename it to another group's name. The names show at once, and a file appears in the edits folder. Run `lupa_index.py scan --publish`: the file moves to `applied/`, and F5 shows the names coming from the catalog.
+11. In the viewer: "not them" on a wrongly named face, and "name…" on an unnamed one.
+12. Type a name, a year and a description (`Ann at the beach 2018`). The line under the search box shows what was understood.
+13. Search for `"some words"` from a sign or document. Photos with that text, or with it in their path, appear.
+14. A photo marked "+N": the viewer lists its other files. Tick **Copies** to see them in the gallery.
 
 ## Not yet
 
-- People/face clusters, the map, OCR and duplicate grouping (step 5).
+- A map view: it needs map tiles, from the internet or an offline tile set, which needs approval first.
 - Packaged executables to run from the share without Python (step 6).
 - Multi-select and actions on several photos.
 - An approximate-nearest-neighbour (ANN) index for very large catalogs.

@@ -214,7 +214,7 @@ def test_unsafe_paths_from_the_share_are_rejected(tmp_path):
 def test_schema_v1_catalog_is_migrated_and_thumbnails_backfilled(tmp_path):
     cfg = setup(tmp_path)
     catalog = index(cfg)
-    catalog.assets.drop_columns(["thumb"])           # what a schema v1 catalog looked like
+    catalog.assets.drop_columns(["thumb", "place_city", "place_region", "place_cc"])   # a schema v1 catalog
     catalog.manifest["schema_version"] = 1
     (catalog.path / "catalog.json").write_text(json.dumps(catalog.manifest))
     with pytest.raises(CatalogError):
@@ -222,7 +222,7 @@ def test_schema_v1_catalog_is_migrated_and_thumbnails_backfilled(tmp_path):
     migrated = Catalog(catalog.path)
     assert migrated.manifest["schema_version"] == catalog_module.SCHEMA_VERSION
     session = FakeImageSession()
-    assert indexer.scan(cfg, migrated, session)["counts"] == {"thumbnails": 3} and session.encoded == 0
+    assert indexer.scan(cfg, migrated, session)["counts"] == {"thumbnails": 3, "derived": 3} and session.encoded == 0
 
 
 def test_browser_settings_file(tmp_path):

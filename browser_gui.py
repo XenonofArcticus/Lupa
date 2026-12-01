@@ -5,8 +5,14 @@ Everything slow runs off the UI thread: syncing the catalog, loading the text en
 single-row lookups for the viewer are quick and run inline), thumbnail reads from the share's packs and decoding (a small pool, cancelled
 when they scroll out of view), and decoding originals. The grid paints only what is visible: no widget or decoded
 image per catalog entry.
+
+People, recognised text and duplicate groups come with the catalog. Naming people is the one thing the browser can
+change, and only when an edits folder is configured: each change is a new small file there, which the indexer merges
+at its next run (faces.py); this window previews its own pending edits meanwhile.
 """
 import bisect
+import copy
+import dataclasses
 import io
 import json
 import subprocess
@@ -16,17 +22,22 @@ from pathlib import Path
 
 import numpy as np
 import pyarrow as pa
+import pyarrow.compute as pc
 from PIL import Image
-from PySide6.QtCore import QDate, QLocale, QObject, QPointF, QRectF, QSettings, QSize, QStringListModel, Qt, QThreadPool, QTimer, QUrl, Signal
+from PySide6.QtCore import (QDate, QLocale, QObject, QPointF, QRect, QRectF, QSettings, QSize, QStringListModel, Qt,
+                            QThreadPool, QTimer, QUrl, Signal)
 from PySide6.QtGui import (QAction, QColor, QDesktopServices, QFont, QIcon, QImage, QKeySequence, QPainter, QPixmap,
                            QPixmapCache)
-from PySide6.QtWidgets import (QAbstractScrollArea, QApplication, QComboBox, QCompleter, QDateEdit, QFileDialog,
-                               QGraphicsPixmapItem, QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel, QLineEdit,
-                               QMainWindow, QMessageBox, QPushButton, QScrollArea, QSplitter, QStackedWidget, QToolTip,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QAbstractScrollArea, QApplication, QButtonGroup, QCheckBox,
+                               QComboBox, QCompleter, QDateEdit, QFileDialog, QGraphicsPixmapItem, QGraphicsScene,
+                               QGraphicsView, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListView, QListWidget,
+                               QListWidgetItem, QMainWindow, QMessageBox, QPushButton, QScrollArea, QSplitter,
+                               QStackedWidget, QToolTip, QVBoxLayout, QWidget)
 
 import client
 import embedding
+import faces as facelib
+import query as query_parser
 from catalog import Filters
 
 try:
@@ -43,6 +54,7 @@ THUMB_THREADS = 4
 PIXMAP_CACHE_KB = 256 * 1024
 HISTORY = 50
 ANY_DATE = QDate(1800, 1, 1)
+FACE_ICON = 112
 
 
 # ── layout ───────────────────────────────────────────────────────────────────
@@ -85,6 +97,51 @@ def _aspects(table: pa.Table) -> np.ndarray:
     h = np.asarray(table["height"].fill_null(0).to_numpy(zero_copy_only=False), np.float32)
     aspects = np.divide(w, h, out=np.ones_like(w), where=(w > 0) & (h > 0))
     return np.clip(aspects, 0.25, 4.0)    # extreme panoramas are centre-cropped rather than making 1-pixel rows
+
+
+def country_name(cc: str) -> str:
+    territory = QLocale.codeToTerritory(cc) if cc else QLocale.Territory.AnyTerritory
+    return QLocale.territoryToString(territory) if territory != QLocale.Territory.AnyTerritory else cc
+
+
+def place_label(place: tuple) -> str:
+    """(cc[, region[, city]]) -> 'city, region, country'."""
+    return ", ".join([*reversed(place[1:]), country_name(place[0])]) if place else ""
+
+
+class Duplicates:
+    """Groups of identical-looking files (catalog `duplicates`): the gallery shows each group's primary only."""
+
+    def __init__(self, table: pa.Table | None = None):
+        self.group_of, self.members = {}, {}
+        if table is not None:
+            for asset_id, group in zip(table["asset_id"].to_pylist(), table["group"].to_pylist()):
+                self.group_of[asset_id] = group
+                self.members.setdefault(group, []).append(asset_id)
+        self.hidden = pa.array([a for a, g in self.group_of.items() if a != g], pa.string())
+
+    def copies(self, asset_id: str) -> list[str]:
+        return [a for a in self.members.get(self.group_of.get(asset_id), []) if a != asset_id]
+
+    def collapse(self, table: pa.Table) -> pa.Table:
+        if not len(self.hidden) or not table.num_rows:
+            return table
+        return table.filter(pc.invert(pc.is_in(table["asset_id"], value_set=self.hidden)))
+
+
+def face_crop(image: QImage, box, size: int) -> QImage:
+    """A square around a face (box in 0..1 of the oriented image), with some margin."""
+    w, h = image.width(), image.height()
+    side = min(max((box[2] - box[0]) * w, (box[3] - box[1]) * h) * 1.7, w, h)
+    x = min(max((box[0] + box[2]) / 2 * w - side / 2, 0), w - side)     # shifted, not cut, at the image's edge
+    y = min(max((box[1] + box[3]) / 2 * h - side / 2, 0), h - side)
+    return image.copy(QRect(int(x), int(y), max(int(side), 1), max(int(side), 1))).scaled(
+        size, size, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+
+
+def ask_name(parent, names, title: str) -> str:
+    name, ok = QInputDialog.getItem(parent, "Lupa", title, [""] + sorted(names, key=str.casefold), 0, True)
+    return name.strip() if ok else ""
 
 
 # ── background work ──────────────────────────────────────────────────────────
@@ -171,7 +228,7 @@ class Grid(QAbstractScrollArea):
     def __init__(self, theme: dict, parent=None):
         super().__init__(parent)
         self.theme, self.loader, self.row_height = theme, None, ROW_HEIGHT
-        self.keys, self.aspects, self.groups, self.tips = [], np.empty(0, np.float32), [], None
+        self.keys, self.aspects, self.groups, self.tips, self.badges = [], np.empty(0, np.float32), [], None, {}
         self.x = self.y = self.w = self.h = np.empty(0, np.float32)
         self.row_tops, self.row_starts, self.headers, self.header_tops, self.total = [], [], [], [], 0
         self.current, self.message, self._requested = -1, "", None
@@ -184,10 +241,12 @@ class Grid(QAbstractScrollArea):
         self.loader = loader
         loader.loaded.connect(lambda _: self.viewport().update())
 
-    def set_items(self, keys: list[str], aspects: np.ndarray, groups: list, tips, keep_scroll=False, message=""):
-        """tips(i) -> tooltip text; message is shown when there are no items."""
+    def set_items(self, keys: list[str], aspects: np.ndarray, groups: list, tips, keep_scroll=False, message="",
+                  badges=None):
+        """tips(i) -> tooltip text; message is shown when there are no items; badges: index -> short text."""
         scroll = self.verticalScrollBar().value()
         self.keys, self.aspects, self.groups, self.tips, self.message = keys, aspects, groups, tips, message
+        self.badges = badges or {}
         self.current = min(self.current, len(keys) - 1) if keep_scroll else -1
         self.relayout()
         self.verticalScrollBar().setValue(scroll if keep_scroll else 0)
@@ -264,8 +323,18 @@ class Grid(QAbstractScrollArea):
                 painter.fillRect(rect, placeholder)
             else:
                 painter.drawPixmap(rect, pixmap, _crop(pixmap, rect))
+            if i in self.badges:                     # e.g. "+2": copies of this photo are hidden
+                text = self.badges[i]
+                box = QRectF(rect.right() - painter.fontMetrics().horizontalAdvance(text) - 14, rect.top() + 4,
+                             painter.fontMetrics().horizontalAdvance(text) + 10, painter.fontMetrics().height() + 2)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(0, 0, 0, 150))
+                painter.drawRoundedRect(box, 4, 4)
+                painter.setPen(QColor("white"))
+                painter.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
             if i == self.current:
                 painter.setPen(QColor(self.theme["accent"]))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawRect(rect.adjusted(1, 1, -1, -1))
         if self.headers and self.headers[first][0] < top:      # sticky heading for the day scrolled into
             title = self.headers[first][1]
@@ -363,6 +432,99 @@ def _crop(pixmap: QPixmap, rect: QRectF) -> QRectF:
     return QRectF((pw - w) / 2, (ph - h) / 2, w, h)
 
 
+# ── people ───────────────────────────────────────────────────────────────────
+class _IconRelay(QObject):
+    ready = Signal(int, str, str, QImage)  # (token, group key, face id, face crop)
+
+
+class PeoplePage(QWidget):
+    """Named people, then unnamed groups of similar faces (largest first). One list item per group, not per photo."""
+    show_people = Signal(list)            # group keys: photos showing all of them
+    name_group = Signal(str)
+
+    def __init__(self, theme: dict, parent=None):
+        super().__init__(parent)
+        self.gen, self.token, self.items, self.crops = None, 0, {}, {}     # crops: face id -> QIcon
+        self.list = QListWidget(viewMode=QListView.ViewMode.IconMode, movement=QListView.Movement.Static,
+                                resizeMode=QListView.ResizeMode.Adjust, wordWrap=True, uniformItemSizes=True,
+                                selectionMode=QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.list.setIconSize(QSize(FACE_ICON, FACE_ICON))
+        self.list.setGridSize(QSize(FACE_ICON + 36, FACE_ICON + 32))
+        self.list.itemActivated.connect(lambda item: self.show_people.emit([item.data(Qt.ItemDataRole.UserRole)]))
+        self.list.itemSelectionChanged.connect(self._selection)
+        self.summary = QLabel()
+        self.summary.setStyleSheet(f"color: {theme['text_secondary']}")
+        self.show_button = QPushButton("Show photos", toolTip="Photos showing everyone selected (Ctrl+click to "
+                                                              "select several)", enabled=False)
+        self.show_button.clicked.connect(lambda: self.show_people.emit(self.selected()))
+        self.name_button = QPushButton("Name…", enabled=False)
+        self.name_button.clicked.connect(lambda: self.name_group.emit(self.selected()[0]))
+        bar = QHBoxLayout()
+        bar.addWidget(self.summary, 1)
+        bar.addWidget(self.show_button)
+        bar.addWidget(self.name_button)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addLayout(bar)
+        layout.addWidget(self.list, 1)
+        self.placeholder = QPixmap(FACE_ICON, FACE_ICON)
+        self.placeholder.fill(QColor(theme["surface_hover"]))
+        self.relay = _IconRelay()
+        self.relay.ready.connect(self._icon)
+        self.pool = QThreadPool(self)
+        self.pool.setMaxThreadCount(4)
+        self.editable = False
+
+    def selected(self) -> list[str]:
+        return [item.data(Qt.ItemDataRole.UserRole) for item in self.list.selectedItems()]
+
+    def _selection(self):
+        n = len(self.list.selectedItems())
+        self.show_button.setEnabled(n > 0)
+        self.name_button.setEnabled(self.editable and n == 1)
+
+    def set_people(self, gen: client.Generation, people: facelib.People, groups: list, editable: bool):
+        if gen is not self.gen:
+            self.crops = {}
+        self.gen, self.editable, self.token = gen, editable, self.token + 1
+        named = sum(1 for g in groups if g.name)
+        self.summary.setText(f"{named} named, {len(groups) - named} unnamed groups of similar faces"
+                             + ("" if editable else "  ·  naming is off: set people_edits in browser.toml"))
+        self.name_button.setToolTip("Name this person, or rename them" if editable else
+                                    "Naming needs an edits folder (people_edits in browser.toml, or --people-edits)")
+        self.list.clear()
+        self.items = {}
+        for g in groups:
+            text = f"{g.name or 'Unnamed'} · {g.photos:,}"
+            item = QListWidgetItem(self.crops.get(g.cover) or QIcon(self.placeholder), text)
+            item.setData(Qt.ItemDataRole.UserRole, g.key)
+            item.setToolTip(f"{people.label(g.key)}: {g.photos:,} photos, {len(g.faces):,} faces")
+            self.list.addItem(item)
+            self.items[g.key] = item
+        covers = [(g.key, g.cover, people.faces[g.cover]) for g in groups if g.cover not in self.crops]
+        for i in range(4):                                  # four readers: one SMB round trip each at a time
+            self.pool.start(partial(self._load_icons, gen, covers[i::4], self.token))
+        self._selection()
+
+    def _load_icons(self, gen, covers, token):             # worker thread
+        thumbs = {}
+        if covers:
+            table = gen.catalog.browse(Filters(assets=frozenset(face.asset_id for _, _, face in covers)))
+            thumbs = dict(zip(table["asset_id"].to_pylist(), table["thumb"].to_pylist()))
+        for key, face_id, face in covers:
+            if token != self.token:
+                return
+            data = gen.thumbnail(thumbs.get(face.asset_id, ""))
+            image = QImage.fromData(data, "WEBP") if data else QImage()
+            if not image.isNull():
+                self.relay.ready.emit(token, key, face_id, face_crop(image, face.box, FACE_ICON))
+
+    def _icon(self, token: int, key: str, face_id: str, image: QImage):
+        self.crops[face_id] = QIcon(QPixmap.fromImage(image))
+        if token == self.token and key in self.items:
+            self.items[key].setIcon(self.crops[face_id])
+
+
 # ── the viewer ───────────────────────────────────────────────────────────────
 class ImageView(QGraphicsView):
     """Zoom with the wheel (anchored under the cursor), pan by dragging, double-click toggles fit / 100 %."""
@@ -416,6 +578,7 @@ class Viewer(QWidget):
     back = Signal()
     step = Signal(int)
     similar = Signal(str)
+    link = Signal(str)                    # "person:<group key>", "asset:<id>", "remove:<face id>", "name:<face id>"
 
     def __init__(self, theme: dict, parent=None):
         super().__init__(parent)
@@ -428,6 +591,8 @@ class Viewer(QWidget):
         self.info = QLabel(textInteractionFlags=Qt.TextInteractionFlag.TextSelectableByMouse, wordWrap=True,
                            alignment=Qt.AlignmentFlag.AlignTop)
         self.info.setMinimumWidth(260)
+        self.info.linkActivated.connect(self.link.emit)
+        self.extra = ""
         panel = QScrollArea(widgetResizable=True)
         panel.setWidget(self.info)
         bar = QHBoxLayout()
@@ -465,9 +630,15 @@ class Viewer(QWidget):
             action.triggered.connect(slot)
             self.addAction(action)
 
-    def show_asset(self, row: dict, path: Path | None, thumb: QPixmap | None):
+    def set_extra(self, html: str):
+        """People, text, place and copies (from the window, which knows them) below the file's own details."""
+        self.extra = html
+        if self.row is not None:
+            self.info.setText(_describe(self.row, self.path) + html)
+
+    def show_asset(self, row: dict, path: Path | None, thumb: QPixmap | None, extra: str = ""):
         """Show the thumbnail at once, then the original when decoded. `row` is the full catalog row."""
-        self.row, self.path, self.token = row, path, self.token + 1
+        self.row, self.path, self.token, self.extra = row, path, self.token + 1, extra
         size = QSize(row.get("width") or 0, row.get("height") or 0)
         self.view.fitted = True
         if thumb is not None:
@@ -475,7 +646,7 @@ class Viewer(QWidget):
         else:
             self.view.show_pixmap(QPixmap())
         self.notice.setText("Loading original…")
-        self.info.setText(_describe(row, path))
+        self.info.setText(_describe(row, path) + extra)
         if path is None:
             self.notice.setText("Original location unknown on this computer (set its root in browser.toml).")
             return
@@ -533,15 +704,19 @@ def _describe(row: dict, path: Path | None) -> str:
 
 # ── the window ───────────────────────────────────────────────────────────────
 class MainWindow(QMainWindow):
-    def __init__(self, open_generation, settings: QSettings, theme: dict, encoder_factory=None):
+    def __init__(self, open_generation, settings: QSettings, theme: dict, encoder_factory=None,
+                 edits_dir: Path | None = None):
         """open_generation() -> client.Generation (runs off the UI thread). encoder_factory(gen) -> (text -> vector),
-        default: the generation's text encoder (loading it takes a while; browsing works meanwhile)."""
+        default: the generation's text encoder (loading it takes a while; browsing works meanwhile). edits_dir: where
+        people edits go (None: naming is off)."""
         super().__init__()
         self.open_generation, self.settings, self.theme = open_generation, settings, theme
-        self.encoder_factory = encoder_factory or _text_encoder
+        self.encoder_factory, self.edits_dir = encoder_factory or _text_encoder, edits_dir
         self.gen, self.encoder, self.table, self.mode = None, None, None, ("browse",)
         self.limit, self.query_token, self.pending_query, self.loading_more = PAGE, 0, None, False
-        self.encoder_loading, self.shown_token = False, -1
+        self.encoder_loading, self.shown_token, self.raw_rows = False, -1, 0
+        self.dups, self.people, self.texts, self.paths = Duplicates(), None, {}, None
+        self.person_filter, self.parsed, self.place_names, self.groups = [], None, {}, []
         self.db = QThreadPool(self)
         self.db.setMaxThreadCount(1)                    # one catalog query at a time
         self.model_pool = QThreadPool(self)
@@ -551,7 +726,9 @@ class MainWindow(QMainWindow):
         if icon.is_file():
             self.setWindowIcon(QIcon(str(icon)))
 
-        self.search = QLineEdit(placeholderText="Search your photos…", clearButtonEnabled=True)
+        self.search = QLineEdit(placeholderText="Search your photos…", clearButtonEnabled=True,
+                                toolTip='Describe a photo. Known names, years ("June 2018"), places and "quoted '
+                                        'words" (text in the photo or its file name) become exact filters.')
         self.search.setMinimumWidth(320)
         self.history = QStringListModel(settings.value("history", [], type=list))
         completer = QCompleter(self.history, self)
@@ -569,18 +746,35 @@ class MainWindow(QMainWindow):
         self.folder.completer().setFilterMode(Qt.MatchFlag.MatchContains)
         self.folder.completer().setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
         self.camera = QComboBox(toolTip="Camera", minimumContentsLength=14)
-        for combo in (self.folder, self.camera):
+        self.place = QComboBox(toolTip="Place (from the photo's GPS position)", minimumContentsLength=12)
+        for combo in (self.folder, self.camera, self.place):
             combo.activated.connect(lambda _: self.refresh())
+        self.copies = QCheckBox("Copies", toolTip="Also show copies of the same photo (resized, exported, rotated "
+                                                  "or duplicated files). Off: one per photo, marked +N.")
+        self.copies.toggled.connect(lambda _: self.refresh())
         reset = QPushButton("Reset", toolTip="Clear the search and all filters")
         reset.clicked.connect(self.reset)
+        self.pages = QButtonGroup(self)
         top = QHBoxLayout()
+        for i, (text, tip) in enumerate([("Photos", "All photos, newest first"),
+                                         ("People", "People and groups of similar faces")]):
+            button = QPushButton(text, toolTip=tip, checkable=True, checked=i == 0)
+            self.pages.addButton(button, i)
+            top.addWidget(button)
+        self.pages.idClicked.connect(lambda i: self.show_people_page() if i else self.close_viewer())
         top.addWidget(self.search, 3)
         for label, widget in [("From", self.date_from), ("to", self.date_to), (None, self.folder),
-                              (None, self.camera)]:
+                              (None, self.camera), (None, self.place)]:
             if label:
                 top.addWidget(QLabel(label))
-            top.addWidget(widget, 1 if widget in (self.folder, self.camera) else 0)
+            top.addWidget(widget, 1 if isinstance(widget, QComboBox) else 0)
+        top.addWidget(self.copies)
         top.addWidget(reset)
+        self.chips = QHBoxLayout()
+        chips = QWidget()
+        chips.setLayout(self.chips)
+        self.chips.setContentsMargins(0, 0, 0, 0)
+        self.chip_row = chips
         self.banner = QLabel(wordWrap=True, visible=False)
         self.banner.setStyleSheet("background: #7a5a00; color: white; padding: 6px; border-radius: 4px")
 
@@ -592,15 +786,21 @@ class MainWindow(QMainWindow):
         self.viewer.back.connect(self.close_viewer)
         self.viewer.step.connect(lambda d: self.open_item(self.grid.current + d))
         self.viewer.similar.connect(self.find_similar)
+        self.viewer.link.connect(self._link)
+        self.people_page = PeoplePage(theme)
+        self.people_page.show_people.connect(self.show_people)
+        self.people_page.name_group.connect(self.name_group)
         self.stack = QStackedWidget()
-        self.stack.addWidget(self.grid)
-        self.stack.addWidget(self.viewer)
+        for page in (self.grid, self.viewer, self.people_page):
+            self.stack.addWidget(page)
         central = QWidget()
         layout = QVBoxLayout(central)
         layout.addLayout(top)
+        layout.addWidget(self.chip_row)
         layout.addWidget(self.banner)
         layout.addWidget(self.stack, 1)
         self.setCentralWidget(central)
+        self._update_chips()
         for keys, slot in [("Ctrl+F", self.search.setFocus), ("Ctrl+L", self.search.setFocus), ("F5", self.reload)]:
             action = QAction(self, shortcut=QKeySequence(keys))
             action.triggered.connect(slot)
@@ -623,16 +823,21 @@ class MainWindow(QMainWindow):
     # ── catalog lifecycle ──
     def reload(self):
         self.statusBar().showMessage("Opening the catalog (the first run also downloads the search model)…")
-        run_async(self.db, self.open_generation, self._opened)
 
-    def _opened(self, gen, error):
+        def open_():
+            gen = self.open_generation()
+            return gen, Duplicates(gen.catalog.duplicate_rows())     # small, and the gallery needs it first
+        run_async(self.db, open_, self._opened)
+
+    def _opened(self, result, error):
         if error is not None:
             self.grid.set_items([], np.empty(0, np.float32), [], None, message=f"No catalog: {error}")
             self.statusBar().showMessage("Catalog unavailable. Press F5 to retry.")
             return
+        gen, self.dups = result
         if self.gen is not None and self.gen is not gen:
             self.gen.close()
-        self.gen = gen
+        self.gen, self.paths = gen, None
         loader = ThumbLoader(gen, self)
         self.grid.set_loader(loader)
         problems = []
@@ -646,6 +851,22 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(3000, self._load_encoder)  # not at once: the first screen of thumbnails comes first
         self.refresh()
         run_async(self.db, gen.catalog.facets, self._facets)   # after the gallery query: same worker
+        run_async(self.db, partial(_load_people, gen, self.edits_dir), self._people_ready)
+
+    def _people_ready(self, result, error):
+        if error is not None:
+            self.statusBar().showMessage(f"People unavailable: {type(error).__name__}: {error}")
+            return
+        self.people, self.groups, texts = result
+        if texts is not None:
+            self.texts = texts
+        self._people_changed()
+
+    def _people_changed(self):
+        self.people_page.set_people(self.gen, self.people, self.groups, self.edits_dir is not None)
+        self._update_chips()
+        if self.stack.currentWidget() is self.viewer and self.viewer.row:
+            self.viewer.set_extra(self._details(self.viewer.row))
 
     def _load_encoder(self):
         if self.encoder is None and self.gen is not None and not self.encoder_loading:
@@ -681,6 +902,14 @@ class MainWindow(QMainWindow):
         self.camera.addItem("All cameras", None)
         for (make, model), count in facets["cameras"].most_common():
             self.camera.addItem(f"{camera_name(make, model) or 'Unknown camera'}  ({count:,})", (make, model))
+        self.place.clear()
+        self.place.addItem("All places" if facets["places"] else "No GPS positions", ())
+        self.place_names = {}
+        for place, count in sorted(facets["places"].items(), key=lambda kv: [country_name(kv[0][0]), *kv[0][1:]]):
+            name = place[-1] if len(place) > 1 else country_name(place[0])
+            self.place.addItem(f"{'    ' * (len(place) - 1)}{name}  ({count:,})", place)
+            self.place_names.setdefault(name, place)
+        self.place.setEnabled(bool(facets["places"]))
 
     # ── queries ──
     def filters(self) -> Filters:
@@ -688,31 +917,53 @@ class MainWindow(QMainWindow):
         if self.folder.currentIndex() > 0 and self.folder.currentText() != self.folder.itemText(self.folder.currentIndex()):
             folder = None                               # free text typed but not chosen
         day = lambda edit: "" if edit.date() == ANY_DATE else edit.date().toString(Qt.DateFormat.ISODate)  # noqa: E731
-        return Filters(date_from=day(self.date_from), date_to=day(self.date_to),
-                       root_id=folder[0] if folder else "", folder=folder[1] if folder else "", camera=camera)
+        date_from, date_to, place = day(self.date_from), day(self.date_to), self.place.currentData() or ()
+        if parsed := self.parsed:                       # recognised in the query: narrows the explicit filters
+            date_from = max(date_from, parsed.date_from) if parsed.date_from else date_from
+            date_to = min(filter(None, [date_to, parsed.date_to]), default="")
+            place = parsed.place or place
+        return Filters(date_from=date_from, date_to=date_to, root_id=folder[0] if folder else "",
+                       folder=folder[1] if folder else "", camera=camera, place=tuple(place))
 
     def run_query(self):
         self.debounce.stop()
         text = self.search.text().strip()
+        names = {name: f"p:{pid}" for pid, name in (self.people.names.items() if self.people else ())}
+        parsed = query_parser.parse(text, names, self.place_names) if text else None
+        self.parsed = parsed if parsed and parsed.recognised else None
+        semantic = parsed.semantic if parsed else ""
         if not text and self.mode[0] == "similar":
             self.refresh()                              # filters changed while showing similar photos
             return
-        if not text:
+        if not semantic:
             self.mode = ("browse",)
+            if text:
+                self._remember(text)
         elif self.encoder is None:
             self.pending_query = text
             self.statusBar().showMessage("The search will run as soon as the search model has loaded…")
             return
         else:
-            self.mode = ("search", text)
+            self.mode = ("search", semantic)
             self._remember(text)
         self.pending_query = None
+        self._update_chips()
         self.refresh()
 
     def find_similar(self, asset_id: str):
         self.mode = ("similar", asset_id)
         self.search.clear()
+        self.parsed = None
         self.close_viewer()
+        self.refresh()
+
+    def show_people(self, keys: list[str]):
+        """Photos showing everyone in `keys` (group keys)."""
+        self.person_filter = list(keys)
+        self.search.clear()
+        self.parsed, self.mode = None, ("browse",)
+        self.close_viewer()
+        self._update_chips()
         self.refresh()
 
     def reset(self):
@@ -721,9 +972,33 @@ class MainWindow(QMainWindow):
             edit.blockSignals(True)
             edit.setDate(ANY_DATE)
             edit.blockSignals(False)
-        self.folder.setCurrentIndex(0)
-        self.camera.setCurrentIndex(0)
-        self.mode = ("browse",)
+        for combo in (self.folder, self.camera, self.place):
+            combo.setCurrentIndex(0)
+        self.person_filter, self.parsed, self.mode = [], None, ("browse",)
+        self._update_chips()
+        self.refresh()
+
+    def _update_chips(self):
+        """Active people filters (removable) and what the query was understood as."""
+        while self.chips.count():
+            widget = self.chips.takeAt(0).widget()
+            if widget is not None:
+                widget.deleteLater()
+        for key in self.person_filter:
+            label = self.people.label(key) if self.people else "person"
+            chip = QPushButton(f"{label}  ×", toolTip="Remove this person from the filter")
+            chip.clicked.connect(partial(self._drop_person, key))
+            self.chips.addWidget(chip)
+        if self.parsed:
+            parts = [f"{kind}: {text}" for kind, text in self.parsed.recognised]
+            semantic = f'  ·  looking for “{self.parsed.semantic}”' if self.parsed.semantic else ""
+            self.chips.addWidget(QLabel("Understood as " + ", ".join(parts) + semantic))
+        self.chips.addStretch(1)
+        self.chip_row.setVisible(bool(self.person_filter or self.parsed))
+
+    def _drop_person(self, key: str):
+        self.person_filter = [k for k in self.person_filter if k != key]
+        self._update_chips()
         self.refresh()
 
     def refresh(self, more: bool = False):
@@ -733,26 +1008,43 @@ class MainWindow(QMainWindow):
         self.limit = self.limit + PAGE if more else PAGE
         self.query_token += 1
         token, mode, filters, limit, gen, encoder = self.query_token, self.mode, self.filters(), self.limit, self.gen, self.encoder
+        keys = list(dict.fromkeys(self.person_filter + (self.parsed.people if self.parsed else [])))
+        phrases = list(self.parsed.phrases) if self.parsed else []
+        people, dups, collapse = self.people, self.dups, not self.copies.isChecked()
 
         def query():
+            restrict = None
+            if keys:
+                restrict = set(people.assets_with_all(keys)) if people else set()
+            if phrases:
+                found = self._text_matches(gen, phrases)
+                restrict = found if restrict is None else restrict & found
+            f = filters if restrict is None else dataclasses.replace(filters, assets=frozenset(restrict))
             if mode[0] == "browse":
-                return gen.catalog.browse(filters)
-            if mode[0] == "search":
-                vector = encoder(mode[1])
+                table = gen.catalog.browse(f)
             else:
-                vector = gen.catalog.asset(mode[1], vector=True)["vector"]
-            return pa.Table.from_pylist(gen.catalog.search(vector, limit, filters))
+                vector = encoder(mode[1]) if mode[0] == "search" else gen.catalog.asset(mode[1], vector=True)["vector"]
+                table = pa.Table.from_pylist(gen.catalog.search(vector, limit, f))
+            return (dups.collapse(table) if collapse else table), table.num_rows
         self.statusBar().showMessage("Searching…" if mode[0] != "browse" else "Loading…")
-        run_async(self.db, query, lambda table, error: self._show(token, table, error, more))
+        run_async(self.db, query, lambda result, error: self._show(token, result, error, more))
+
+    def _text_matches(self, gen, phrases) -> set[str]:      # db worker: phrases in the recognised text or the path
+        if self.paths is None or self.paths[0] is not gen:
+            t = gen.catalog.asset_columns(["asset_id", "rel_path"])
+            self.paths = (gen, dict(zip(t["asset_id"].to_pylist(), t["rel_path"].to_pylist())))
+        needles, texts = [p.casefold() for p in phrases], self.texts
+        return {a for a, path in self.paths[1].items()
+                if all(n in f"{texts.get(a, '')}\n{path}".casefold() for n in needles)}
 
     def more(self):
         """Scrolled near the end of a ranked list that filled its page: fetch one more page."""
-        if self.mode[0] != "browse" and self.table is not None and self.table.num_rows >= self.limit \
+        if self.mode[0] != "browse" and self.table is not None and self.raw_rows >= self.limit \
                 and not self.loading_more:
             self.loading_more = True
             self.refresh(more=True)
 
-    def _show(self, token: int, table, error, more: bool):
+    def _show(self, token: int, result, error, more: bool):
         self.loading_more = False
         if token != self.query_token:
             return                                      # superseded by a newer query
@@ -760,6 +1052,7 @@ class MainWindow(QMainWindow):
         if error is not None:
             self.statusBar().showMessage(f"Query failed: {type(error).__name__}: {error}")
             return
+        table, self.raw_rows = result
         self.table = table
         n = table.num_rows
         keys = table["thumb"].to_pylist() if n else []
@@ -770,10 +1063,16 @@ class MainWindow(QMainWindow):
             title = (f"Results for “{self.mode[1]}”" if self.mode[0] == "search"
                      else f"Similar to {self._name(self.mode[1])}")
             groups = [(title, 0, n)] if n else []
-            message, status = "Nothing found.", f"{title}: {n:,}{'+' if n >= self.limit else ''} shown, best first"
+            more_ = "+" if self.raw_rows >= self.limit else ""
+            message, status = "Nothing found.", f"{title}: {n:,}{more_} shown, best first"
+        badges = {}
+        if not self.copies.isChecked() and self.dups.members and n:
+            for i, asset_id in enumerate(table["asset_id"].to_pylist()):
+                if len(self.dups.members.get(asset_id, ())) > 1:
+                    badges[i] = f"+{len(self.dups.members[asset_id]) - 1}"
         tips = partial(self._tip, table)
         self.grid.set_items(keys, _aspects(table) if n else np.empty(0, np.float32), groups, tips,
-                            keep_scroll=more, message=message)
+                            keep_scroll=more, message=message, badges=badges)
         if self.gen is not None:
             status += f"  ·  catalog published {self.gen.manifest['created_at']}"
             if self.gen.cached_only:
@@ -801,17 +1100,103 @@ class MainWindow(QMainWindow):
             return
         self.grid.set_current(i)
         brief = self.table.slice(i, 1).to_pylist()[0]
-        row = self.gen.catalog.asset(brief["asset_id"]) or brief
+        self._view(self.gen.catalog.asset(brief["asset_id"]) or brief,
+                   self.grid.loader.pixmap(brief["thumb"]) if self.grid.loader else None)
+
+    def _view(self, row: dict, thumb: QPixmap | None):
         try:
             path = self.gen.resolve(row["root_id"], row["rel_path"])
         except client.ClientError:
             path = None
-        self.viewer.show_asset(row, path, self.grid.loader.pixmap(brief["thumb"]) if self.grid.loader else None)
+        self.viewer.show_asset(row, path, thumb, self._details(row))
         self.stack.setCurrentWidget(self.viewer)
+        self.pages.button(0).setChecked(True)
         self.viewer.view.setFocus()
+
+    def _details(self, row: dict) -> str:
+        """People, place, recognised text and copies of the photo, for the viewer's side panel (with links)."""
+        def esc(value) -> str:
+            return str(value).replace("&", "&amp;").replace("<", "&lt;")
+        asset_id, sections, editable = row["asset_id"], [], self.edits_dir is not None
+        if self.people is not None and (found := self.people.in_photo(asset_id)):
+            shown = {g.key for g in self.groups}
+            lines = []
+            for face_id, face in found:
+                if face.person:
+                    line = f'<a href="person:p:{face.person}">{esc(self.people.names.get(face.person, "?"))}</a>'
+                    line += "" if face.confirmed else " <i>(suggested)</i>"
+                    line += f' · <a href="remove:{face_id}">not them</a>' if editable else ""
+                elif f"c:{face.cluster}" in shown:
+                    line = f'<a href="person:c:{face.cluster}">Unnamed person</a>'
+                    line += f' · <a href="name:{face_id}">name…</a>' if editable else ""
+                else:
+                    line = "Face" + (f' · <a href="name:{face_id}">name…</a>' if editable else "")
+                lines.append(line)
+            sections.append(("People, left to right", "<br>".join(lines)))
+        if row.get("place_cc"):
+            sections.append(("Place", esc(place_label((row["place_cc"], row.get("place_region") or "",
+                                                       row.get("place_city") or "")))))
+        if text := self.texts.get(asset_id):
+            sections.append(("Text in the photo", esc(text).replace("\n", "<br>")))
+        copies = [self.gen.catalog.asset(a) for a in self.dups.copies(asset_id)] if self.gen else []
+        if copies := [c for c in copies if c]:
+            sections.append((f"Same photo, {len(copies)} other file{'s' if len(copies) > 1 else ''}", "<br>".join(
+                f'<a href="asset:{c["asset_id"]}">{esc(c["root_id"])}/{esc(c["rel_path"])}</a>' for c in copies)))
+        return "".join(f"<p><b>{label}</b><br>{value}</p>" for label, value in sections)
+
+    def _link(self, href: str):
+        kind, _, value = href.partition(":")
+        if kind == "person":
+            self.show_people([value])
+        elif kind == "asset" and (row := self.gen.catalog.asset(value)):
+            self._view(row, None)
+        elif kind == "remove":
+            self.edit([{"op": "remove", "faces": [value]}])
+        elif kind == "name" and (name := ask_name(self, self.people.names.values(), "Who is this?")):
+            self.edit([{"op": "name", "name": name, "faces": [value], "clusters": []}])
+
+    def name_group(self, key: str):
+        group = next((g for g in self.groups if g.key == key), None)
+        if group is None or self.edits_dir is None:
+            return
+        name = ask_name(self, self.people.names.values(), f"Who is this? ({group.photos:,} photos)"
+                        if not group.name else f"Rename {group.name} (an existing name merges the two):")
+        if not name:
+            return
+        if key.startswith("c:"):
+            self.edit([{"op": "name", "name": name, "faces": list(group.faces), "clusters": [key[2:]]}])
+        else:
+            self.edit([{"op": "rename", "person": key[2:], "name": name}])
+
+    def edit(self, ops: list[dict]):
+        """Record a people edit for the indexer and preview it here."""
+        try:
+            facelib.write_edit(self.edits_dir, ops)
+        except OSError as e:
+            QMessageBox.warning(self, "Lupa", f"Could not save the change in {self.edits_dir}: {e}")
+            return
+        old = self.people
+
+        def apply():                                      # a copy: a query may be reading the old one meanwhile
+            people = copy.deepcopy(old)
+            people.apply(ops)
+            return _indexed(people) + (None,)
+        run_async(self.db, apply, self._edited)
+
+    def _edited(self, result, error):
+        self._people_ready(result, error)
+        if error is None:
+            if self.person_filter:
+                self.refresh()
+            self.statusBar().showMessage("Saved. Shown here now; everyone else sees it after the indexer's next run.")
+
+    def show_people_page(self):
+        self.stack.setCurrentWidget(self.people_page)
+        self.pages.button(1).setChecked(True)
 
     def close_viewer(self):
         self.stack.setCurrentWidget(self.grid)
+        self.pages.button(0).setChecked(True)
         self.grid.setFocus()
 
     def closeEvent(self, event):
@@ -819,6 +1204,20 @@ class MainWindow(QMainWindow):
         if self.gen is not None:
             self.gen.close()
         super().closeEvent(event)
+
+
+def _load_people(gen: client.Generation, edits_dir: Path | None):
+    """People (with this computer's pending edits previewed) and recognised text of a generation."""
+    people = facelib.People.from_tables(gen.catalog.face_state(), gen.catalog.people_table())
+    for _, ops in facelib.pending_edits(edits_dir):
+        people.apply(ops)
+    return _indexed(people) + (gen.catalog.texts(),)
+
+
+def _indexed(people: facelib.People) -> tuple:
+    """(people, groups), with the per-photo index built: the slow parts (seconds at ~1M faces), done off the UI."""
+    people.in_photo("")
+    return people, people.groups()
 
 
 def _text_encoder(gen: client.Generation):
@@ -845,7 +1244,8 @@ def _ask_for_share(settings_path: Path) -> Path | None:
         QMessageBox.warning(None, "Lupa", f"{path} is not a Lupa catalog folder.")
 
 
-def run(publish_dir: Path | None, cache_dir: Path | None, roots: dict | None, settings_path: Path) -> int:
+def run(publish_dir: Path | None, cache_dir: Path | None, roots: dict | None, settings_path: Path,
+        edits_dir: Path | None = None) -> int:
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationName("Lupa")
     QPixmapCache.setCacheLimit(PIXMAP_CACHE_KB)
@@ -858,6 +1258,7 @@ def run(publish_dir: Path | None, cache_dir: Path | None, roots: dict | None, se
         publish_dir = _ask_for_share(settings_path)
         if publish_dir is None:
             return 2
-    window = MainWindow(lambda: client.open_catalog(publish_dir, cache_dir, roots), settings, theme)
+    window = MainWindow(lambda: client.open_catalog(publish_dir, cache_dir, roots), settings, theme,
+                        edits_dir=edits_dir)
     window.show()
     return app.exec()

@@ -10,8 +10,9 @@ CONFIG_VERSION = 1
 ROOT_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 # NAS/OS housekeeping that must never be indexed (Synology @eaDir holds thumbnails of every photo)
 DEFAULT_EXCLUDES = (".*", "@eaDir", "#recycle", "#snapshot", "$RECYCLE.BIN", "System Volume Information")
-KEYS = {"": {"version", "catalog", "models", "index", "roots"}, "catalog": {"work_dir", "publish_dir"},
-        "models": {"dir", "providers"}, "index": {"batch_size", "workers", "exclude", "index_paired_raw"},
+KEYS = {"": {"version", "catalog", "models", "index", "roots"}, "catalog": {"work_dir", "publish_dir", "people_edits"},
+        "models": {"dir", "providers"},
+        "index": {"batch_size", "workers", "exclude", "index_paired_raw", "faces", "ocr"},
         "roots": {"id", "path", "share_path"}}
 
 
@@ -41,6 +42,13 @@ class Config:
     workers: int = 4
     exclude: tuple[str, ...] = DEFAULT_EXCLUDES
     index_paired_raw: bool = False   # False: skip a RAW whose same-named JPEG/HEIC sibling is indexed (one photo)
+    faces: bool = True               # detect, embed and group faces (needs models/buffalo_sc)
+    ocr: bool = False                # recognise text in photos (needs rapidocr_onnxruntime; ~0.5 s per photo, CPU)
+    people_edits: Path | None = None # where the browser drops people edit files; default work_dir/people-edits
+
+    @property
+    def edits_dir(self) -> Path:
+        return self.people_edits or self.work_dir / "people-edits"
 
 
 def _check(table, section):
@@ -98,10 +106,14 @@ def load(path) -> Config:
         raise ConfigError("at least one [[roots]] entry is required")
     # The catalog stays in its own directories: never inside a photo root (or it would index itself, and the
     # source tree would fill with index files), never containing one.
-    dirs = [Root(f"[catalog] {key}", resolve(catalog[key])) for key in ("work_dir", "publish_dir") if key in catalog]
+    dirs = [Root(f"[catalog] {key}", resolve(catalog[key])) for key in ("work_dir", "publish_dir", "people_edits")
+            if key in catalog]
     if pairs := overlapping(roots + dirs):
         raise ConfigError("overlapping roots/catalog directories: " + ", ".join(f"{a} / {b}" for a, b in pairs))
 
+    for key in ("faces", "ocr", "index_paired_raw"):
+        if key in index and not isinstance(index[key], bool):
+            raise ConfigError(f"[index] {key} must be true or false")
     for key in ("batch_size", "workers"):
         if key in index and not (isinstance(index[key], int) and index[key] > 0):
             raise ConfigError(f"[index] {key} must be a positive integer")
@@ -113,6 +125,9 @@ def load(path) -> Config:
         batch_size=index.get("batch_size", 16),
         workers=index.get("workers", 4),
         exclude=DEFAULT_EXCLUDES + tuple(index.get("exclude", ())),
-        index_paired_raw=bool(index.get("index_paired_raw", False)),
+        index_paired_raw=index.get("index_paired_raw", False),
+        faces=index.get("faces", True),
+        ocr=index.get("ocr", False),
+        people_edits=resolve(catalog["people_edits"]) if "people_edits" in catalog else None,
         roots=tuple(roots),
     )

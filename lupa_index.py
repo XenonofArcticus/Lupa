@@ -16,7 +16,9 @@ import logging
 import sys
 
 import config
+import derive
 import embedding
+import faces
 import indexer
 import publish
 from catalog import Catalog, CatalogError
@@ -37,6 +39,22 @@ def _session(cfg: config.Config, filename: str):
     return ort.InferenceSession(str(path), providers=list(cfg.providers) or ort.get_available_providers())
 
 
+def _derivers(cfg: config.Config):
+    """The optional face model and OCR engine the config asks for; a missing one is a provisioning error."""
+    face_model = ocr_engine = None
+    if cfg.faces:
+        try:
+            face_model = faces.FaceModel(cfg.models_dir)
+        except (FileNotFoundError, ImportError) as e:
+            raise ProvisioningError(f"{e} (or set [index] faces = false)") from e
+    if cfg.ocr:
+        try:
+            ocr_engine = derive.Ocr()
+        except ImportError as e:
+            raise ProvisioningError(f"text recognition needs rapidocr_onnxruntime (docs/INDEXER.md): {e}") from e
+    return face_model, ocr_engine
+
+
 def cmd_scan(cfg, args) -> int:
     opts = indexer.Options(full=args.full, dry_run=args.dry_run, retry_errors=args.retry_errors,
                            allow_mass_removal=args.allow_mass_removal)
@@ -48,8 +66,9 @@ def cmd_scan(cfg, args) -> int:
         with indexer.exclusive_lock(cfg.work_dir / "indexer.lock"):
             session = _session(cfg, embedding.IMAGE_ENCODER)
             log.info("image encoder on %s", session.get_providers()[0])
+            face_model, ocr_engine = _derivers(cfg)
             catalog = Catalog(catalog_dir, create=True)
-            summary = indexer.scan(cfg, catalog, session, opts)
+            summary = indexer.scan(cfg, catalog, session, opts, face_model, ocr_engine)
             partial = any(r["status"] != "ok" for r in summary["roots"].values())
             if args.publish and partial:
                 log.warning("not publishing: a root was not fully scanned; the previous generation stays current")

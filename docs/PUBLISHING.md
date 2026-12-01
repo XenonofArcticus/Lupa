@@ -70,6 +70,7 @@ Exit codes: 0 OK, 1 failure, 2 usage error, 3 the share was unavailable or inval
 version = 1
 publish_dir = '\\nas\PhotoSearch'
 # cache_dir = 'D:\LupaCache'
+# people_edits = '\\nas\PhotoSearchEdits'   # naming people: the indexer's people_edits folder (else naming is off)
 [roots]                       # this machine reaches a root differently from the published share path
 family = '/mnt/photos/Family'
 ```

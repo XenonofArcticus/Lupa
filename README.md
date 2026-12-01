@@ -16,7 +16,7 @@ python -m venv .venv
 .venv/Scripts/activate                      # Linux: source .venv/bin/activate
 pip install -r requirements.txt
 pip uninstall -y onnxruntime onnxruntime-directml
-pip install onnxruntime-directml            # Linux: onnxruntime-gpu. insightface installs CPU onnxruntime over it.
+pip install onnxruntime-directml            # Linux: onnxruntime-gpu. insightface and rapidocr install CPU onnxruntime over it.
 ```
 
 Models live in `./models/`, relative to the working directory.
@@ -53,7 +53,8 @@ python lupa_browser.py status --publish-dir \\nas\PhotoSearch
 - [docs/PUBLISHING.md](docs/PUBLISHING.md) covers the NAS layout, permissions, client caching and offline fallback.
 - `rawpy` (camera RAW) and `pillow-heif` (HEIC) are optional decoders. Without them, those files are reported as ignored.
 - [docs/BROWSER.md](docs/BROWSER.md) covers the desktop app, its shortcuts and measured performance.
-- `python main.py` still starts the upstream gallery, which scans folders itself. Faces live only there until they move to the published catalog.
+- Faces are grouped by the indexer and named in the browser; duplicate files are grouped; text in photos (optional) and place names make exact filters. See [docs/INDEXER.md](docs/INDEXER.md#faces-and-people).
+- `python main.py` still starts the upstream gallery, which scans folders itself and keeps its own face database.
 
 ---
 

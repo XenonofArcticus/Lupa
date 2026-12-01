@@ -95,6 +95,9 @@ def main(argv=None) -> int:
         p.add_argument("--publish-dir")
         p.add_argument("--config")
         p.add_argument("--cache-dir")
+        if name == "gui":
+            p.add_argument("--people-edits", help="folder for naming people (the indexer's people_edits); "
+                                                  "default: people_edits in browser.toml, else naming is off")
         if name == "search":
             p.add_argument("query", nargs="?", help="omit for interactive mode")
             p.add_argument("-n", type=int, default=20)
@@ -105,7 +108,9 @@ def main(argv=None) -> int:
     try:
         if args.command == "gui":
             import browser_gui
-            return browser_gui.run(*locate(args), Path(args.config) if args.config else client.user_settings_path())
+            settings_path = Path(args.config) if args.config else client.user_settings_path()
+            edits = Path(args.people_edits) if args.people_edits else client.load_settings(settings_path).people_edits
+            return browser_gui.run(*locate(args), settings_path, edits)
         gen = open_generation(args)
         return {"status": cmd_status, "search": cmd_search}[args.command](gen, args)
     except client.ClientError as e:

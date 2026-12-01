@@ -175,7 +175,9 @@ def publish(cfg: Config, catalog: Catalog, keep: int = KEEP_GENERATIONS, grace: 
         "format": PUBLISH_FORMAT, "min_client": MIN_CLIENT, "generation": gen_id, "created_at": now_utc(),
         "schema_version": SCHEMA_VERSION, "recipe_id": embedding.RECIPE_ID, "vector_dim": VECTOR_DIM,
         "image_encoder_sha256": sha256_file(image_encoder) if image_encoder.is_file() else None,  # provenance only
-        "counts": {"assets": catalog.assets.count_rows(), "scan_errors": catalog.errors.count_rows()},
+        "counts": {name: table.count_rows() for name, table in
+                   (("assets", catalog.assets), ("scan_errors", catalog.errors), ("faces", catalog.faces),
+                    ("people", catalog.people), ("duplicates", catalog.duplicates), ("ocr", catalog.ocr))},
         "roots": {root.id: root.client_path for root in cfg.roots},
         "files": files, "models": models,
         "thumbnails": {"version": indexer.THUMB_VERSION, "format": "webp", "box": indexer.THUMB_BOX, "packs": packs},

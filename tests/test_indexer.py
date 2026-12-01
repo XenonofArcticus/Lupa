@@ -284,7 +284,7 @@ def test_cli_end_to_end_with_real_models(tmp_path, capsys):
     cfg = write(tmp_path, f"version = 1\n[catalog]\nwork_dir = 'work'\n[models]\ndir = '{MODELS}'\n"
                           f"[[roots]]\nid = 'fixtures'\npath = '{photos}'\n")
     assert lupa_index.main(["scan", "--config", str(cfg)]) == lupa_index.EXIT_OK
-    assert json.loads(capsys.readouterr().out)["counts"] == {"new": 8}
+    assert json.loads(capsys.readouterr().out)["counts"] == {"new": 8, "faces_found": 2}   # astronaut, camera
     assert lupa_index.main(["verify", "--config", str(cfg)]) == lupa_index.EXIT_OK
     capsys.readouterr()
     assert lupa_index.main(["search", "--config", str(cfg), "a cat", "-n", "3"]) == lupa_index.EXIT_OK

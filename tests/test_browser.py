@@ -155,3 +155,97 @@ def test_desktop_app_end_to_end(published, tmp_path):
                     and "Offline: fam" in window.banner.text())
     assert window.table.num_rows == 4                  # still browsable from the cache
     window.close()
+
+
+def test_query_parsing_is_conservative():
+    from query import parse
+    people, places = {"Ann": "p:1", "Mary Ann": "p:2"}, {"Paris": ("FR", "Ile-de-France", "Paris")}
+    p = parse("Mary Ann and Ann at a restaurant in June 2018", people, places)
+    assert (p.people, p.semantic, p.date_from, p.date_to) == (["p:2", "p:1"], "a restaurant", "2018-06-01", "2018-06-30")
+    p = parse('receipts from "Home Depot"')
+    assert (p.phrases, p.semantic) == (["Home Depot"], "receipts")
+    assert parse("red truck in snow", people).semantic == "red truck in snow"          # nothing recognised: untouched
+    assert parse("Annabelle on a swing", people).people == []                          # whole names only
+    p = parse("birthday party 2018")
+    assert (p.semantic, p.date_from, p.date_to) == ("birthday party", "2018-01-01", "2018-12-31")
+    p = parse("photos of ann in paris", people, places)
+    assert (p.people, p.place, p.semantic) == (["p:1"], ("FR", "Ile-de-France", "Paris"), "")   # browse, filtered
+    nice = {"Nice": ("FR", "Provence-Alpes-Cote d'Azur", "Nice")}
+    assert parse("a nice sunset", places=nice).place == () and parse("sunset in Nice", places=nice).place != ()
+    assert parse("nice", places=nice).place == nice["Nice"]                          # the place name alone
+
+
+def test_people_duplicates_and_understood_queries_in_the_app(tmp_path, monkeypatch):
+    from tests.fakes import FakeFaces
+    src = tmp_path / "photos"
+    for name, rgb, day in [("ann1.png", RED, "2020-05-01"), ("ann2.png", RED, "2020-05-02"),
+                           ("both.png", GREEN, "2020-05-03"), ("bob1.png", BLUE, "2021-01-01"),
+                           ("bob2.png", BLUE, "2021-01-02"), ("receipt.png", WHITE, "2019-03-03")]:
+        shot(src / name, rgb, day)
+    blocks = np.random.default_rng(7).integers(0, 255, (6, 8, 3)).astype(np.uint8)
+    base = Image.fromarray(blocks).resize((160, 120), Image.Resampling.BILINEAR)
+    base.save(src / "orig.png")
+    (src / "web").mkdir()
+    base.resize((80, 60)).save(src / "web/orig-small.jpg", quality=90)
+    (tmp_path / "models").mkdir()
+    for name in publish.MODEL_FILES:
+        (tmp_path / "models" / name).write_bytes(name.encode())
+    cfg = Config(work_dir=tmp_path / "work", models_dir=tmp_path / "models", publish_dir=tmp_path / "nas",
+                 batch_size=4, workers=2, roots=(Root("fam", src),))
+    catalog = Catalog(cfg.work_dir / "catalog", create=True)
+    ocr = lambda image: "HOME DEPOT" if image.convert("RGB").getpixel((0, 0)) == WHITE else ""  # noqa: E731
+    indexer.scan(cfg, catalog, FakeImageSession(), face_model=FakeFaces(), ocr_engine=ocr)
+    publish.publish(cfg, catalog)
+
+    QApplication.instance() or QApplication([])
+    edits = tmp_path / "edits"
+    window = browser_gui.MainWindow(lambda: client.open_catalog(cfg.publish_dir, tmp_path / "cache"),
+                                    QSettings(str(tmp_path / "ui.ini"), QSettings.Format.IniFormat), DARK,
+                                    encoder_factory=lambda gen: (lambda text: RED_QUERY), edits_dir=edits)
+    window.resize(1000, 700)
+    window.show()
+    ready = lambda: window.shown_token == window.query_token and window.table is not None  # noqa: E731
+    assert wait_for(lambda: ready() and window.people is not None)
+    assert "orig-small.jpg" not in names(window.table) and window.table.num_rows == 7      # copies collapsed...
+    assert list(window.grid.badges.values()) == ["+1"]                                       # ...and marked
+    window.copies.setChecked(True)
+    assert wait_for(lambda: ready() and window.table.num_rows == 8)
+    window.copies.setChecked(False)
+    assert wait_for(lambda: ready() and window.table.num_rows == 7)
+
+    groups = window.people.groups()
+    assert sorted(g.photos for g in groups) == [3, 3] and window.people_page.list.count() == 2
+    assert wait_for(lambda: len(window.people_page.crops) == 2)                 # face crops from the packs
+    ann = next(g for g in groups if window.people.faces[g.cover].box[0] < 0.5)
+    monkeypatch.setattr(browser_gui, "ask_name", lambda *a: "Ann")
+    window.name_group(ann.key)                                   # writes an edit file, previewed at once
+    assert len(list(edits.glob("*.json"))) == 1
+    assert wait_for(lambda: sorted(window.people.names.values()) == ["Ann"])
+    ann_key = f"p:{window.people.person_by_name('Ann')}"
+    window.show_people([ann_key])
+    assert wait_for(lambda: ready() and window.table.num_rows == 3)
+    assert names(window.table) == ["both.png", "ann2.png", "ann1.png"] and window.chip_row.isVisible()
+
+    window.reset()
+    for text, expected in [("Ann", ["both.png", "ann2.png", "ann1.png"]),         # a name alone: filtered gallery
+                           ('"home depot"', ["receipt.png"]),                     # text in the photo
+                           ("Ann May 2020", ["both.png", "ann2.png", "ann1.png"]),
+                           ("Ann 2021", [])]:
+        window.search.setText(text)
+        window.run_query()
+        assert wait_for(lambda: ready() and window.mode == ("browse",)), text
+        assert names(window.table) == expected, text
+    window.search.setText("Ann in red")                         # name + semantic: ranked within Ann's photos
+    window.run_query()
+    assert wait_for(lambda: ready() and window.mode == ("search", "red"))
+    assert set(names(window.table)) == {"both.png", "ann2.png", "ann1.png"}
+
+    window.reset()
+    assert wait_for(lambda: ready() and window.table.num_rows == 7)
+    window.open_item(names(window.table).index("both.png"))
+    assert 'href="person:p:' in window.viewer.info.text() and "Unnamed person" in window.viewer.info.text()
+    window.open_item(names(window.table).index("orig.png"))
+    assert "orig-small.jpg" in window.viewer.info.text()         # the other copy, linked
+    window.open_item(names(window.table).index("receipt.png"))
+    assert "HOME DEPOT" in window.viewer.info.text()
+    window.close()

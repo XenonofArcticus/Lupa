@@ -14,3 +14,5 @@ pillow
 pytest
 pillow-heif
 rawpy
+rapidocr_onnxruntime==1.4.4
+reverse_geocoder==1.5.1
