@@ -14,7 +14,7 @@ Everything lives under one directory, `publish_dir`. Back it up or exclude it as
                                   paths, catalog files (relative path -> size + SHA-256), model files, thumbnail packs.
                                   Ids are time-ordered; the newest one is the current generation.
   blobs\<sha256>                  immutable, content-addressed: LanceDB catalog files, thumbnail packs, query model files
-  app\...                         (later) portable client builds per platform
+  app\win-x64\Lupa.exe            the browser, run from the share (DEPLOYMENT.md)
 ```
 
 **Backup-friendly by construction.** A publish adds new blobs plus one small generation file. It never modifies, replaces or renames onto an existing file.

@@ -13,8 +13,11 @@ python lupa_index.py scan    --config indexer.toml --full     re-read, re-hash, 
 python lupa_index.py scan    --config indexer.toml --dry-run  enumerate and report the plan; no lock, model or writes
 python lupa_index.py publish --config indexer.toml            publish the working catalog (PUBLISHING.md)
 python lupa_index.py verify  --config indexer.toml            integrity check of the working catalog
+python lupa_index.py restore --config indexer.toml            rebuild a lost working catalog from the share
 python lupa_index.py search  --config indexer.toml "dog on the beach" -n 20
 ```
+
+The Windows build runs the same commands as `lupa-index.exe ...`; `lupa-indexw.exe` is the same program without a console window, for Task Scheduler (docs/DEPLOYMENT.md). `restore` refuses to overwrite an existing working catalog (docs/DEPLOYMENT.md#recovery-and-rollback).
 
 Other `scan` flags:
 - `--retry-errors` retries files that have already failed three times while unchanged.
@@ -31,7 +34,7 @@ Other `scan` flags:
 | 6 | Publishing failed; the previous generation stays current |
 
 Output:
-- Logs go to stderr.
+- Logs go to stderr. `scan`, `publish` and `restore` also append them to `work_dir/logs/indexer.log` (rotated at 5 MB, 4 kept).
 - The run summary is printed to stdout as JSON and also saved as `work_dir/logs/scan-<run id>.json`. It holds counts, per-root status, ignored file extensions and timing.
 - Per-file failures are stored in the catalog's `scan_errors` table.
 
@@ -275,7 +278,7 @@ Faces, names and text live in their own tables, so that a scan which finds a new
 
 Run as an account that can read the photo shares. Use **UNC paths** in the config: scheduled tasks do not see interactive mapped drive letters.
 
-**Windows Task Scheduler** (from an elevated prompt; `/ru` names the account that has share access):
+**Windows Task Scheduler:** the packaged indexer and a per-user task that needs no stored password are in [DEPLOYMENT.md](DEPLOYMENT.md#scheduling). For a dedicated account (from an elevated prompt; `/ru` names the account that has share access):
 
 ```bat
 schtasks /create /tn "Lupa index" /sc daily /st 02:30 /ru DOMAIN\photoindex /rp * ^

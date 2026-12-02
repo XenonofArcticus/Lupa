@@ -1,6 +1,6 @@
 # Desktop browser
 
-`python lupa_browser.py` opens the desktop app on the published catalog. It never writes to the share or to the photos: originals are only opened, in the app or in your default viewer.
+`python lupa_browser.py`, or `Lupa.exe` in the Windows build (docs/DEPLOYMENT.md), opens the desktop app on the published catalog. It never writes to the share or to the photos: originals are only opened, in the app or in your default viewer.
 
 ## Starting
 
@@ -17,6 +17,8 @@ python lupa_browser.py search --html results.html        # command-line search, 
 ```
 
 **First run on a machine:** the app downloads the search model (about 1.1 GB) into the local cache. Browsing works meanwhile. Search becomes available once the model has loaded, which takes about 10–15 s per session. Loading starts on the first keystroke in the search box, or 3 s after the gallery appears.
+
+**Logs:** on the console when run with Python; `Lupa.exe` writes them to `%LOCALAPPDATA%\Lupa\cache\browser.log`.
 
 **Naming people** needs a folder that the indexer reads names from: its `people_edits` setting, which defaults to `work_dir/people-edits` on the indexing machine. Point the browser at it with `people_edits = '...'` in `browser.toml` or `--people-edits DIR`. Without it, people and names are shown but cannot be changed.
 
@@ -143,7 +145,6 @@ Laptop: Windows 11, NVMe SSD, Quadro RTX 3000.
 ## Not yet
 
 - A map view: it needs map tiles, from the internet or an offline tile set, which needs approval first.
-- Packaged executables to run from the share without Python (step 6).
 - Multi-select and actions on several photos.
 - An approximate-nearest-neighbour (ANN) index for very large catalogs.
 - The upstream gallery (`python main.py`) is still in the tree: it scans folders itself and does not use the published catalog.

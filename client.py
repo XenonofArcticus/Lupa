@@ -269,6 +269,23 @@ def _sync(publish_dir: Path, cache: Path) -> str:
     return gen_id
 
 
+def download_catalog(publish_dir: Path, dest: Path) -> dict:
+    """The newest generation's catalog, checksum-verified, as the LanceDB directory `dest` (the indexer's
+    `restore`; no model files). Returns the generation's manifest."""
+    gen_id = newest_generation(publish_dir)
+    manifest = json.loads((publish_dir / "generations" / f"{gen_id}.json").read_bytes())
+    check_compatible(manifest)
+    _check_digests(manifest)
+    staging = dest.with_name(f".{dest.name}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        for rel, (size, digest) in manifest["files"].items():
+            _fetch(publish_dir / "blobs" / digest, staging.joinpath(*safe_relpath(rel).parts), size, digest)
+        os.replace(staging / "catalog", dest)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    return manifest
+
+
 def _prune(cache: Path, current: str):
     """Keep the newest KEEP_CACHED generations (always the current one); a generation another process still has
     open may refuse deletion on Windows, which is fine: it goes next time."""

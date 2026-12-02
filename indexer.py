@@ -25,11 +25,12 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+import client
 import derive
 import embedding
 import faces
 import metadata
-from catalog import DUPLICATES, PEOPLE, Catalog, DerivedRow, ErrorRow, IndexRow, error_key, now_utc
+from catalog import DUPLICATES, PEOPLE, Catalog, CatalogError, DerivedRow, ErrorRow, IndexRow, error_key, now_utc
 from config import Config, Root
 
 try:
@@ -55,6 +56,19 @@ FLUSH_ROWS = 256                     # checkpoint: flushed rows are complete, so
 
 class Locked(RuntimeError):
     pass
+
+
+def restore(cfg) -> dict:
+    """Rebuild a lost working catalog from the newest published generation (docs/DEPLOYMENT.md#recovery). Embeddings,
+    names and confirmations come back; the next scan re-reads every photo once for its thumbnail, faces (matched to
+    the restored ones by position, so names stay), text and duplicate signature. Call with the indexer lock held."""
+    targets = [cfg.work_dir / "catalog", cfg.work_dir / "catalog-private"]
+    if present := [str(p) for p in targets if p.exists()]:
+        raise CatalogError(f"refusing to overwrite {' and '.join(present)}: move it aside first")
+    manifest = client.download_catalog(cfg.publish_dir, targets[0])
+    log.info("restored generation %s (%d assets) into %s", manifest["generation"], manifest["counts"]["assets"],
+             targets[0])
+    return {"restored": manifest["generation"], "assets": manifest["counts"]["assets"]}
 
 
 @contextmanager
@@ -256,11 +270,13 @@ def _thumbnail(image: Image.Image, thumbs_dir: Path, digest: str) -> str:
     return key
 
 
-def _derive(image, digest: str, previous: DerivedRow | None, face_model, ocr_engine, retry: bool) -> dict:
+def _derive(image, digest: str, previous: DerivedRow | None, face_model, ocr_engine, retry: bool,
+            catalog_hash: str | None = None) -> dict:
     """Derived data from the decoded, oriented image (before the thumbnail shrinks it). Absent keys keep what is
     stored. A failing part never costs the file its embedding: it is recorded as done with an error (recipe + '!'),
-    logged, and retried only with --retry-errors or a new recipe."""
-    fresh = previous is None or previous.content_hash != digest
+    logged, and retried only with --retry-errors or a new recipe. 'fresh': the content differs from what the stored
+    faces were found in (without a derived record, e.g. after `restore`, the catalog's hash says)."""
+    fresh = (previous.content_hash if previous else catalog_hash) != digest
     out = {"sig": derive.signature(image), "fresh": fresh}
     for key, model, recipe, done in (("faces", face_model, faces.FACES_RECIPE, previous and previous.faces),
                                      ("text", ocr_engine, derive.OCR_RECIPE, previous and previous.ocr)):
@@ -297,7 +313,7 @@ def _prepare(work: Work, full: bool, thumbs_dir: Path, face_model=None, ocr_engi
         ext = os.path.splitext(work.found.rel_path)[1].lower()
         if work.kind == "derive":
             image = embedding.load_image(io.BytesIO(data), raw=ext in RAW_EXTS)
-            derived = _derive(image, digest, work.derived, face_model, ocr_engine, retry)
+            derived = _derive(image, digest, work.derived, face_model, ocr_engine, retry, row and row.content_hash)
             return Result("derived", work, size, mtime_ns, digest, thumb=_thumbnail(image, thumbs_dir, digest),
                           derived=derived)
         sidecar = _sidecar(work.found.sidecar)
@@ -311,7 +327,7 @@ def _prepare(work: Work, full: bool, thumbs_dir: Path, face_model=None, ocr_engi
                 meta = metadata.extract(img, mtime_ns, sidecar)
                 image = embedding.oriented_rgb(img)
         tensor = embedding.to_tensor(image)
-        derived = _derive(image, digest, work.derived, face_model, ocr_engine, retry)
+        derived = _derive(image, digest, work.derived, face_model, ocr_engine, retry, row and row.content_hash)
         return Result("decoded", work, size, mtime_ns, digest, meta, tensor, _thumbnail(image, thumbs_dir, digest),
                       derived=derived)
     except Exception as e:  # one bad file must never stop the run
@@ -414,8 +430,8 @@ def _write_derived(catalog: Catalog, items, clusterer, sigs: derive.SigIndex, ol
             counts["texts_found"] += 1
         edges.extend({"a": asset_id, "b": other, "score": score} for other, score in sigs.add(asset_id, d["sig"]))
         rows.append({"asset_id": asset_id, "content_hash": r.digest, "sig": d["sig"],
-                     "faces": d.get("faces_recipe", "" if d["fresh"] else prev.faces),
-                     "ocr": d.get("text_recipe", "" if d["fresh"] else prev.ocr)})
+                     "faces": d.get("faces_recipe", "" if d["fresh"] or not prev else prev.faces),
+                     "ocr": d.get("text_recipe", "" if d["fresh"] or not prev else prev.ocr)})
     catalog.put_derived(rows, face_rows, vectors, texts, edges, replaced)
 
 

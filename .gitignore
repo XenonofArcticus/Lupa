@@ -13,3 +13,5 @@
 /bin/*
 /icons/*
 *.iss
+/build/
+/dist/

@@ -165,6 +165,22 @@ def test_faces_are_grouped_named_in_the_browser_and_names_survive(tmp_path, monk
     assert "faces.lance" in published and all(name not in published for name in ("face_vectors", "derived", "dup_edges"))
     gen.close()
 
+    # The indexing machine loses its working folder: restore from the share; names and embeddings come back
+    before = people_of(catalog)
+    named = {before.names[p]: photos_of(catalog, before, f"p:{p}") for p in before.names}
+    confirmed = sorted((f.person, f.confirmed) for f in before.faces.values())
+    del catalog
+    shutil.rmtree(cfg.work_dir)
+    assert indexer.restore(cfg)["assets"] == 4
+    with pytest.raises(indexer.CatalogError, match="move it aside"):
+        indexer.restore(cfg)
+    summary, catalog = scan(cfg, face_model=model)
+    assert summary["counts"] == {"derived": 4, "faces_found": 4}                  # re-read once, nothing re-embedded
+    restored = people_of(catalog)
+    assert {restored.names[p]: photos_of(catalog, restored, f"p:{p}") for p in restored.names} == named
+    assert sorted((f.person, f.confirmed) for f in restored.faces.values()) == confirmed
+    assert scan(cfg, catalog, face_model=model)[0]["counts"] == {"unchanged": 4}
+
 
 def test_a_failing_face_detector_never_costs_the_photo(tmp_path):
     src = tmp_path / "photos"

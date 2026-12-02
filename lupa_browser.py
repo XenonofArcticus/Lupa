@@ -14,12 +14,56 @@ import base64
 import html
 import json
 import logging
+import logging.handlers
+import os
 import sys
 import webbrowser
 from pathlib import Path
 
-import client
-import embedding
+
+def _run_local_copy():
+    """Lupa.exe started from a network share: start a per-user local copy of this build instead, made on its first
+    start (a cache, like the query model). Loading the program's 640 MB over SMB costs about 8 s on every start, and
+    a copy running from the share would keep its files there locked against updates."""
+    exe = Path(sys.executable)
+    if (not getattr(sys, "frozen", False) or os.name != "nt" or "LUPA_LAUNCHED_FROM" in os.environ
+            or sys.argv[1:2] in (["status"], ["search"])):       # command-line use: keep the exit code and output
+        return
+    import ctypes
+    import shutil
+    import subprocess
+    drive = os.path.splitdrive(str(exe))[0]
+    if not (drive.startswith("\\\\") or ctypes.windll.kernel32.GetDriveTypeW(drive + "\\") == 4):   # 4: remote
+        return
+    st = exe.stat()
+    builds = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Lupa" / "app"
+    local = builds / f"{st.st_size}-{st.st_mtime_ns}"
+    try:
+        if not (local / exe.name).is_file():
+            tmp = builds / f".{local.name}.{os.getpid()}.tmp"
+            shutil.copytree(exe.parent, tmp)
+            try:
+                os.replace(tmp, local)
+            except OSError:                  # a simultaneous first start got there first
+                shutil.rmtree(tmp, ignore_errors=True)
+            for old in builds.iterdir():     # earlier builds: a running one cannot be renamed and stays for now
+                if old != local and not old.name.startswith("."):
+                    try:
+                        os.rename(old, builds / f".{old.name}.old")
+                        shutil.rmtree(builds / f".{old.name}.old", ignore_errors=True)
+                    except OSError:
+                        pass
+        subprocess.Popen([str(local / exe.name), *sys.argv[1:]], env={**os.environ, "LUPA_LAUNCHED_FROM": str(exe.parent)})
+    except OSError:
+        return                               # e.g. no space on the local disk: run from the share after all
+    sys.exit(0)
+
+
+if __name__ == "__main__":
+    _run_local_copy()
+
+import client  # noqa: E402  (after the relaunch: these load the large native libraries)
+import embedding  # noqa: E402
 
 log = logging.getLogger("lupa.client")
 EXIT_OK, EXIT_FAILURE, EXIT_CACHED = 0, 1, 3      # 2 = usage error, from argparse
@@ -29,7 +73,7 @@ def locate(args) -> tuple[Path | None, Path | None, dict | None]:
     """(publish_dir, cache_dir, roots) from the options, the settings file, or this program's location."""
     settings = client.load_settings(Path(args.config) if args.config else None)
     publish_dir = (Path(args.publish_dir) if args.publish_dir else settings.publish_dir
-                   or client.find_publish_dir(Path(sys.argv[0]).resolve().parent))
+                   or client.find_publish_dir(Path(os.environ.get("LUPA_LAUNCHED_FROM") or Path(sys.argv[0]).resolve().parent)))
     return publish_dir, Path(args.cache_dir) if args.cache_dir else settings.cache_dir, settings.roots
 
 
@@ -104,7 +148,15 @@ def main(argv=None) -> int:
             p.add_argument("--html", help="also write the results as a thumbnail page and open it")
     argv = sys.argv[1:] if argv is None else argv
     args = parser.parse_args(argv if argv and not argv[0].startswith("-") or "-h" in argv else ["gui", *argv])
-    logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(asctime)s %(levelname)s %(message)s")
+    log_format = "%(asctime)s %(levelname)s %(message)s"
+    if sys.stderr is None:             # Lupa.exe has no console: log to the per-user cache folder instead
+        log_file = client.default_cache_dir() / "browser.log"
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        logging.basicConfig(level=logging.INFO, format=log_format, handlers=[
+            logging.handlers.RotatingFileHandler(log_file, maxBytes=1_000_000, backupCount=1, encoding="utf-8")])
+        sys.stdout = sys.stderr = open(os.devnull, "w")   # `search` and `status` printing (use --html there)
+    else:
+        logging.basicConfig(level=logging.INFO, stream=sys.stderr, format=log_format)
     try:
         if args.command == "gui":
             import browser_gui

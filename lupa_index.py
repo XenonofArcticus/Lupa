@@ -3,6 +3,7 @@
   python lupa_index.py scan    --config indexer.toml [--publish] [--full] [--dry-run] [--retry-errors]
                                                      [--allow-mass-removal]
   python lupa_index.py publish --config indexer.toml
+  python lupa_index.py restore --config indexer.toml   (rebuild a lost working catalog from the share)
   python lupa_index.py verify  --config indexer.toml
   python lupa_index.py search  --config indexer.toml "red truck in snow" [-n 20]
 
@@ -13,8 +14,11 @@ the previous generation) | 5 verify found problems | 6 publishing failed (the pr
 import argparse
 import json
 import logging
+import os
 import sys
+from logging.handlers import RotatingFileHandler
 
+import client
 import config
 import derive
 import embedding
@@ -25,6 +29,7 @@ from catalog import Catalog, CatalogError
 
 log = logging.getLogger("lupa.index")
 EXIT_OK, EXIT_FAILURE, EXIT_USAGE, EXIT_LOCKED, EXIT_PARTIAL, EXIT_INVALID, EXIT_PUBLISH = 0, 1, 2, 3, 4, 5, 6
+LOG_FORMAT = "%(asctime)s %(levelname)s %(message)s"
 
 
 class ProvisioningError(RuntimeError):
@@ -98,6 +103,12 @@ def cmd_publish(cfg, args) -> int:
     return EXIT_PUBLISH if "error" in result else EXIT_OK
 
 
+def cmd_restore(cfg, args) -> int:
+    with indexer.exclusive_lock(cfg.work_dir / "indexer.lock"):
+        print(json.dumps(indexer.restore(cfg), indent=1))
+    return EXIT_OK
+
+
 def cmd_verify(cfg, args) -> int:
     problems, stats = Catalog(cfg.work_dir / "catalog", readonly=True).verify({root.id for root in cfg.roots})
     print(json.dumps({"ok": not problems, "problems": problems, **stats}, indent=1))
@@ -118,7 +129,7 @@ def cmd_search(cfg, args) -> int:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="lupa-index", description=__doc__.split("\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("scan", "publish", "verify", "search"):
+    for name in ("scan", "publish", "restore", "verify", "search"):
         p = sub.add_parser(name)
         p.add_argument("--config", required=True)
         if name == "scan":
@@ -130,11 +141,20 @@ def main(argv=None) -> int:
         if name == "search":
             p.add_argument("query")
             p.add_argument("-n", type=int, default=20)
+    if sys.stdout is None:             # lupa-indexw.exe (no console, for the scheduler): the log file is the output
+        sys.stdout = sys.stderr = open(os.devnull, "w")
     args = parser.parse_args(argv)
-    logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(asctime)s %(levelname)s %(message)s")
+    logging.basicConfig(level=logging.INFO, stream=sys.stderr, format=LOG_FORMAT)
+    handler = None
     try:
         cfg = config.load(args.config)
-        return {"scan": cmd_scan, "publish": cmd_publish, "verify": cmd_verify,
+        if args.command in ("scan", "publish", "restore") and not getattr(args, "dry_run", False):
+            (cfg.work_dir / "logs").mkdir(parents=True, exist_ok=True)
+            handler = RotatingFileHandler(cfg.work_dir / "logs" / "indexer.log", maxBytes=5_000_000, backupCount=3,
+                                          encoding="utf-8")
+            handler.setFormatter(logging.Formatter(LOG_FORMAT))
+            logging.getLogger().addHandler(handler)
+        return {"scan": cmd_scan, "publish": cmd_publish, "restore": cmd_restore, "verify": cmd_verify,
                 "search": cmd_search}[args.command](cfg, args)
     except (config.ConfigError, ProvisioningError) as e:
         log.error("%s", e)
@@ -142,13 +162,16 @@ def main(argv=None) -> int:
     except indexer.Locked as e:
         log.error("%s", e)
         return EXIT_LOCKED
-    except CatalogError as e:
+    except (CatalogError, client.ClientError) as e:
         log.error("%s", e)
         return EXIT_FAILURE
     except Exception:
         log.exception("indexer failed")
         return EXIT_FAILURE
-
+    finally:
+        if handler:
+            logging.getLogger().removeHandler(handler)
+            handler.close()
 
 if __name__ == "__main__":
     sys.exit(main())

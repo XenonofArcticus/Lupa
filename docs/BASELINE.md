@@ -137,3 +137,6 @@ Requirement (2026-11-30): the query browser must run on any machine that can rea
 - Nothing may be written next to the executable or on the share. Settings, cache and history go in the per-user local profile.
 - The catalog is located relative to the app's own location on the share, with an optional local config override for installed copies.
 - Ship per-platform portable builds in separate directories on the share (e.g. `app/win-x64/`). Running executables from UNC paths needs testing for SmartScreen/zone prompts and for start-up latency over SMB.
+- Result (step 6, docs/DEPLOYMENT.md):
+  - **Zone prompt:** an IP-addressed share triggers "Open File – Security Warning" until the address is in the Local intranet zone. SmartScreen did not trigger: the files carry no download mark.
+  - **Start-up over SMB:** loading the program over SMB cost about 8 s per start. `Lupa.exe` therefore copies its build once into the per-user cache and runs from there: 5–6 s per start.

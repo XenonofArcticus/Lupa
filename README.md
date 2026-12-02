@@ -19,6 +19,8 @@ pip uninstall -y onnxruntime onnxruntime-directml
 pip install onnxruntime-directml            # Linux: onnxruntime-gpu. insightface and rapidocr install CPU onnxruntime over it.
 ```
 
+On Windows, `pip install --no-deps -r requirements-lock.txt` instead reproduces the exact tested environment (docs/DEPLOYMENT.md#build).
+
 Models live in `./models/`, relative to the working directory.
 1. Take `model.onnx`, `tokenizer.json` and `buffalo_sc/` from the `models/` folder of the upstream v1.0.0 release zip. Alternatively, export SigLIP2 with optimum as described below.
 2. Derive the split encoders that the app loads, and check them against the reference:
@@ -53,6 +55,8 @@ python lupa_browser.py status --publish-dir \\nas\PhotoSearch
 - [docs/PUBLISHING.md](docs/PUBLISHING.md) covers the NAS layout, permissions, client caching and offline fallback.
 - `rawpy` (camera RAW) and `pillow-heif` (HEIC) are optional decoders. Without them, those files are reported as ignored.
 - [docs/BROWSER.md](docs/BROWSER.md) covers the desktop app, its shortcuts and measured performance.
+- [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) covers the Windows builds (`Lupa.exe` run from the share, `lupa-index.exe`), offline model provisioning, scheduling, updating, and recovery.
+- [docs/STATUS.md](docs/STATUS.md) is the implementation status: acceptance results, what is not implemented, known limits.
 - Faces are grouped by the indexer and named in the browser; duplicate files are grouped; text in photos (optional) and place names make exact filters. See [docs/INDEXER.md](docs/INDEXER.md#faces-and-people).
 - `python main.py` still starts the upstream gallery, which scans folders itself and keeps its own face database.
 
