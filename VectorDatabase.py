@@ -6,11 +6,13 @@ from sklearn.cluster import DBSCAN
 import numpy as np
 import pyarrow
 
+from catalog import VECTOR_DIM
+
 # Database schemas 
 
 class ImageTable(LanceModel):
     path:   str
-    vector: Vector(768)
+    vector: Vector(VECTOR_DIM)
     people: list[str]
 
 

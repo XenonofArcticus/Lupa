@@ -30,8 +30,8 @@ def check(models: Path, provider: str = "CPUExecutionProvider") -> tuple[list[st
             failures.append(f"{label}: cos min {cos.min():.6f} < {MIN_COSINE}")
 
     image = ort.InferenceSession(str(models / embedding.IMAGE_ENCODER), providers=[provider])
-    text = ort.InferenceSession(str(models / embedding.TEXT_ENCODER), providers=[provider])
     tokenizer = embedding.load_tokenizer(models / embedding.TOKENIZER)
+    encode_text = embedding.load_text_encoder({n: models / n for n in embedding.TEXT_FILES}, [provider])
     queries = [str(q) for q in ref["queries"]]
 
     ids = embedding.text_input_ids(tokenizer, queries)
@@ -42,7 +42,7 @@ def check(models: Path, provider: str = "CPUExecutionProvider") -> tuple[list[st
     gate("image encoder, HF pixel_values", embedding.encode_images(image, ref["pixel_values"]), ref["image_embeds"])
     pixels = np.stack([embedding.preprocess_image(FIXTURE / str(n)) for n in ref["names"]])
     img = embedding.encode_images(image, pixels)
-    txt = embedding.encode_texts(text, tokenizer, queries)
+    txt = encode_text(queries)
     gate("image: recipe preprocess_image", img, ref["image_embeds"])
     gate("text: recipe tokenizer + encoder", txt, ref["text_embeds"])
 

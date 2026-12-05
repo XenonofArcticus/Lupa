@@ -34,19 +34,21 @@ python -m venv .venv
 
 ## Models: offline provisioning
 
-Only the indexing PC needs model files. Browsers take the query model (text encoder and tokenizer) from the share, where every publication includes it, verify its checksum, and keep a per-user copy.
+Only the indexing PC needs model files. Browsers take the query model (text encoder, token table and tokenizer, 2.3 GB) from the share, where every publication includes it, verify its checksum, and keep a per-user copy. Each PC downloads it once, and again only when the model changes. Browsers run it on the CPU.
 
-The indexer reads the folder named by `[models] dir` in its configuration:
+The indexer reads the folder named by `[models] dir` in its configuration. The model is SigLIP 2 Large, 384 px (docs/BASELINE.md#model-change-siglip-2-large-384):
 
 | File | Size (bytes) | SHA-256 |
 |---|---|---|
-| `image_encoder.onnx` | 371,875,438 | `49ae4b88da1d33a854028f27d9211330cef00366ca09d515ff1ae8c44b13f57f` |
-| `text_encoder.onnx` | 1,129,508,198 | `536d6f963cf6060636db7dcc213d01a0d81792eadaae8e596f876a6e8eac04a4` |
+| `image_encoder.onnx` | 1,266,666,225 | `b57bcbaa53216234b347681de2e98bdc890ecb5b48a426f5bb54a1983b04e51d` |
+| `text_encoder.onnx` | 1,215,042,564 | `12a237aa358cb0cbec89fffc30c38c7691d80bac658dd8d7389a53031c2354a1` |
+| `token_embeddings.npy` | 1,048,576,128 | `1a8fe3272d04234619fc7b385393ffe07226abdde926c263635b3b1a98b9538a` |
 | `tokenizer.json` | 34,363,039 | `cb9140fae3ac5122c972d37adf83e1248471a38147ad76f8215c8872c6fd8322` |
 | `buffalo_sc\det_500m.onnx` | 2,524,817 | `5e4447f50245bbd7966bd6c0fa52938c61474a04ec7def48753668a9d8b4ea3a` |
 | `buffalo_sc\w600k_mbf.onnx` | 13,616,099 | `9cc6e4a75f0e2bf0b1aed94578f144d15175f357bdc05e815e5c4a02b319eb4f` |
 
-- **Getting them:** copy the folder from a machine that has it. To make it from scratch, see the README: the upstream v1.0.0 release zip, then `tools\split_siglip_onnx.py`. That download is the only step that needs the internet.
+- **Getting them:** copy the folder from a machine that has it. To make it from scratch, see the README: `tools\export_siglip_onnx.py` for the SigLIP 2 files, and the upstream v1.0.0 release zip for `buffalo_sc`. Those downloads are the only steps that need the internet.
+- **Indexing hardware:** the image encoder needs a CUDA GPU in practice (16.9 photos/s on an RTX 2070 SUPER, 0.5 on CPU). It fails on DirectML, so a Windows indexer cannot use this model yet.
 - **Checking a copy:** `Get-ChildItem C:\Lupa\models -Recurse -File | Get-FileHash -Algorithm SHA256` must print the hashes above.
 - **A re-derived encoder:** if the hashes differ, it must still print PASS in `tools\compare_reference.py`.
 - **Licence:** the `buffalo_sc` face models are licensed for non-commercial research use only (docs/BASELINE.md).

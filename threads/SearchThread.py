@@ -24,7 +24,7 @@ class SearchThread(QThread):
 
     def get_text_embeddings(self, text : str) -> np.ndarray:
         with self.onnx_lock:
-            return embedding.encode_texts(self.text_session, self.tokenizer, [text])
+            return self.text_session([text])
 
     def run(self) -> None:
         print(f"Searching for: '{self.query}'")

@@ -37,7 +37,7 @@ import pyarrow as pa
 import embedding
 
 SCHEMA_VERSION = 3
-VECTOR_DIM = 768
+VECTOR_DIM = 1024
 FACE_DIM = 512
 SIG_BYTES = 32 * 32
 MANIFEST = "catalog.json"
@@ -193,6 +193,9 @@ class Catalog:
                             if (private / "derived.lance").is_dir() else None)
             return
         self.assets, self.errors = self._table("assets", ASSETS), self._table("scan_errors", ERRORS)
+        if (dim := self.assets.schema.field("vector").type.list_size) != VECTOR_DIM:
+            raise CatalogError(f"{self.path}: built for a {dim}-d model, this build makes {VECTOR_DIM}-d vectors; "
+                               "index into a new work_dir")
         self.faces, self.people = self._table("faces", FACES), self._table("people", PEOPLE)
         self.duplicates, self.ocr = self._table("duplicates", DUPLICATES), self._table("ocr", OCR)
         self.private = lancedb.connect(str(self.path.with_name(self.path.name + "-private")))

@@ -31,7 +31,7 @@ from config import Config
 log = logging.getLogger("lupa.publish")
 MIN_CLIENT = 2                        # oldest client protocol able to read what this build publishes
 KEEP_GENERATIONS, GRACE = 3, timedelta(hours=24)
-MODEL_FILES = (embedding.TEXT_ENCODER, embedding.TOKENIZER)     # what clients need to embed a text query
+MODEL_FILES = embedding.TEXT_FILES    # what clients need to embed a text query
 PACK_BYTES = 64 << 20                 # thumbnail pack cap (~2000 thumbnails)
 SMALL_PACKS = 8                       # merge packs under PACK_BYTES/4 once this many have piled up
 MAX_DEAD = 0.5                        # rewrite a pack's live thumbnails once more than half of it is deleted ones

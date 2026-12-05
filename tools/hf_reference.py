@@ -15,8 +15,8 @@ import torch, transformers
 from PIL import Image
 from transformers import AutoModel, AutoProcessor
 
-MODEL = "google/siglip2-base-patch16-224"
-REVISION = "75de2d55ec2d0b4efc50b3e9ad70dba96a7b2fa2"
+MODEL = "google/siglip2-large-patch16-384"
+REVISION = "1b426889ea62b5a72bf9839009a1b184bfc9c178"
 QUERIES = ["a cat", "a cup of coffee", "rocket launch", "astronaut", "a man with a camera",
            "a page of printed text", "the moon", "old coins", "a clock", "a brick wall",
            "a woman in a space suit holding a helmet", "black and white photo", "food", "an animal",

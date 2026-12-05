@@ -43,7 +43,7 @@ family = 'P:\Family'
     | `"home depot"` (in quotes) | those words appear in the photo (recognised text) or in its file path |
 
     For example, `Ann at the beach 2018` shows photos of Ann from 2018, ranked by "the beach". A name alone (`Ann`) shows all of her photos by date. Words that are not recognised stay part of the visual search.
-  - More results load as you scroll; there is no fixed cap.
+  - Results come 1,000 at a time. **Show 1,000 more** in the status bar adds the next 1,000; there is no fixed cap.
   - Past searches are offered as you type. They are stored only on this computer.
   - Clear the box to return to the gallery.
 - **Filters:** a date range, a folder (including its subfolders), a camera and a place. They apply to the gallery and to searches.
@@ -130,7 +130,7 @@ Laptop: Windows 11, NVMe SSD, Quadro RTX 3000.
 1. Start with a fresh per-user cache: the gallery appears, and the status bar shows the photo count and publication time.
 2. Scroll quickly through several years. Placeholders fill in with thumbnails, the pinned day heading follows, and memory stays bounded.
 3. Ctrl+wheel to zoom the grid, then resize the window. Rows re-justify.
-4. Search for something concrete, scroll to load more results, open a result, step with Left/Right, and press Esc. The same search and position are still there.
+4. Search for something concrete, press **Show 1,000 more**, open a result, step with Left/Right, and press Esc. The same search and position are still there.
 5. Set a date range, then a folder, then a camera. The gallery and the search both narrow. Reset restores everything.
 6. In the viewer: zoom, pan, 100 %, Open original, Show in folder, Find similar.
 7. Disconnect from the share (or rename the catalog folder), then press F5. A banner says the cached catalog is shown, and browsing still works.

@@ -3,6 +3,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+from catalog import VECTOR_DIM
+
 RED, GREEN, BLUE, WHITE = (255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 255)
 
 
@@ -21,7 +23,7 @@ class FakeImageSession:
     def run(self, output_names, feeds):
         px = feeds["pixel_values"]
         self.encoded += len(px)
-        emb = np.zeros((px.shape[0], 768), np.float32)
+        emb = np.zeros((px.shape[0], VECTOR_DIM), np.float32)
         emb[:, :3] = px.mean(axis=(2, 3)) + 1.0
         return [emb] if output_names else [None, None, None, emb]
 

@@ -47,7 +47,7 @@ except ImportError:
     pass
 
 Image.MAX_IMAGE_PIXELS = 400_000_000      # own archive, not untrusted input; stitched panoramas exceed Pillow's default
-PAGE = 200                                # search results per page; scrolling near the end loads the next page
+PAGE = 1000                               # search results per page; the More button loads the next page
 ROW_HEIGHT, MIN_ROW, MAX_ROW = 200, 100, 480
 GAP, HEADER_H = 4, 44
 THUMB_THREADS = 4
@@ -223,7 +223,6 @@ class Grid(QAbstractScrollArea):
     """Justified, date-grouped thumbnail grid. Virtualised: positions are numpy arrays, painting touches only the
     visible rows, thumbnails are requested for the visible rows plus one screen either side."""
     activated = Signal(int)
-    near_end = Signal()
 
     def __init__(self, theme: dict, parent=None):
         super().__init__(parent)
@@ -345,8 +344,6 @@ class Grid(QAbstractScrollArea):
             painter.setPen(QColor(self.theme["text_base"]))
             painter.drawText(box, Qt.AlignmentFlag.AlignCenter, title)
         self._request(top, height)
-        if self.total - (top + height) < height:
-            self.near_end.emit()
 
     def _request(self, top: float, height: float):
         """Thumbnails for the visible rows first, then one screen below and above."""
@@ -780,7 +777,6 @@ class MainWindow(QMainWindow):
 
         self.grid = Grid(theme)
         self.grid.activated.connect(self.open_item)
-        self.grid.near_end.connect(self.more)
         self.grid.set_items([], np.empty(0, np.float32), [], None, message="Opening the catalog…")
         self.viewer = Viewer(theme)
         self.viewer.back.connect(self.close_viewer)
@@ -800,6 +796,9 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.banner)
         layout.addWidget(self.stack, 1)
         self.setCentralWidget(central)
+        self.more_button = QPushButton(f"Show {PAGE:,} more", toolTip="Add the next best matches", visible=False)
+        self.more_button.clicked.connect(self.more)
+        self.statusBar().addPermanentWidget(self.more_button)
         self._update_chips()
         for keys, slot in [("Ctrl+F", self.search.setFocus), ("Ctrl+L", self.search.setFocus), ("F5", self.reload)]:
             action = QAction(self, shortcut=QKeySequence(keys))
@@ -1038,7 +1037,7 @@ class MainWindow(QMainWindow):
                 if all(n in f"{texts.get(a, '')}\n{path}".casefold() for n in needles)}
 
     def more(self):
-        """Scrolled near the end of a ranked list that filled its page: fetch one more page."""
+        """More clicked on a ranked list that filled its page: fetch one more page."""
         if self.mode[0] != "browse" and self.table is not None and self.raw_rows >= self.limit \
                 and not self.loading_more:
             self.loading_more = True
@@ -1053,6 +1052,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"Query failed: {type(error).__name__}: {error}")
             return
         table, self.raw_rows = result
+        self.more_button.setVisible(self.mode[0] != "browse" and self.raw_rows >= self.limit)
         self.table = table
         n = table.num_rows
         keys = table["thumb"].to_pylist() if n else []
@@ -1221,10 +1221,8 @@ def _indexed(people: facelib.People) -> tuple:
 
 
 def _text_encoder(gen: client.Generation):
-    import onnxruntime as ort
-    session = ort.InferenceSession(str(gen.models[embedding.TEXT_ENCODER]), providers=ort.get_available_providers())
-    tokenizer = embedding.load_tokenizer(gen.models[embedding.TOKENIZER])
-    return lambda text: embedding.encode_texts(session, tokenizer, [text])[0]
+    encode = embedding.load_text_encoder(gen.models)
+    return lambda text: encode([text])[0]
 
 
 def _ask_for_share(settings_path: Path) -> Path | None:

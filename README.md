@@ -22,12 +22,13 @@ pip install onnxruntime-directml            # Linux: onnxruntime-gpu. insightfac
 On Windows, `pip install --no-deps -r requirements-lock.txt` instead reproduces the exact tested environment (docs/DEPLOYMENT.md#build).
 
 Models live in `./models/`, relative to the working directory.
-1. Take `model.onnx`, `tokenizer.json` and `buffalo_sc/` from the `models/` folder of the upstream v1.0.0 release zip. Alternatively, export SigLIP2 with optimum as described below.
-2. Derive the split encoders that the app loads, and check them against the reference:
+1. Export the SigLIP 2 encoders from Hugging Face with `tools/export_siglip_onnx.py`. It needs the reference environment: torch, transformers, onnx and onnxscript (see `tools/hf_reference.py`).
+2. Take `buffalo_sc/` (the face models) from the `models/` folder of the upstream v1.0.0 release zip.
+3. Check the export against the reference:
 
 ```bash
-python tools/split_siglip_onnx.py path/to/model.onnx models
-python tools/compare_reference.py models    # must print PASS
+python tools/export_siglip_onnx.py google/siglip2-large-patch16-384 1b426889ea62b5a72bf9839009a1b184bfc9c178 models
+python tools/compare_reference.py models    # must print PASS (CPU; add CUDAExecutionProvider to check a GPU)
 python -m pytest tests                      # includes the same gate when models/ is provisioned
 python main.py
 ```
@@ -123,14 +124,7 @@ nuitka main.py
 
 ### Compiling SigLip2
 
-To compile the semantic encoder model you will first need to install ```torch``` and ```transformers``` libraries to download the model from HuggingFace. Then, we will convert it to ONNX format for deployment. Install  ```optimum```, ```onnxruntime``` and then run the included command line tool to convert the model from torch to ONNX:
-
-```bash
-conda install torch transformers onnxruntime optimum
-optimum-cli export onnx --model google/siglip2-base-patch16-224 models/
-```
-
-The ONNX model, along with the tokenizer and config files will be generated under the models folder.
+This fork does not load upstream's combined `optimum-cli` export. Use `tools/export_siglip_onnx.py` as described under Models above: it writes the separate image and text encoders, the text tower's token table and the tokenizer.
 
 ## Future work
 

@@ -1,6 +1,6 @@
 """SigLIP2 embedding recipe v1: the single definition of what a stored image vector and a query vector mean.
 
-Matches the HF transformers reference for google/siglip2-base-patch16-224 exactly (gate: tools/compare_reference.py,
+Matches the HF transformers reference for google/siglip2-large-patch16-384 exactly (gate: tools/compare_reference.py,
 tests/test_reference_fidelity.py), plus two deliberate additions the reference leaves undefined: EXIF orientation is
 applied, and transparency is composited onto white (transformers' convert_rgb convention).
 Camera RAW files use the camera-rendered JPEG preview embedded in the file, oriented by the RAW's own orientation
@@ -16,14 +16,16 @@ import numpy as np
 from PIL import Image, ImageOps
 from tokenizers import Tokenizer
 
-RECIPE_ID = "siglip2-base-patch16-224@75de2d55/recipe-v1"
-IMAGE_SIZE = 224
+RECIPE_ID = "siglip2-large-patch16-384@1b426889/recipe-v1"
+IMAGE_SIZE = 384
 TEXT_LENGTH = 64
 
-# Files expected in the models directory (tools/split_siglip_onnx.py derives the encoders from optimum's model.onnx)
+# Files expected in the models directory (made by tools/export_siglip_onnx.py)
 IMAGE_ENCODER = "image_encoder.onnx"
 TEXT_ENCODER = "text_encoder.onnx"
+TOKEN_EMBEDDINGS = "token_embeddings.npy"   # the text tower's token table, outside the graph (ONNX's 2 GB limit)
 TOKENIZER = "tokenizer.json"
+TEXT_FILES = (TEXT_ENCODER, TOKEN_EMBEDDINGS, TOKENIZER)  # what embedding a text query needs
 
 
 RAW_EXTS = frozenset({".cr2", ".cr3", ".crw", ".nef", ".nrw", ".arw", ".srf", ".sr2", ".dng", ".raf", ".orf",
@@ -109,9 +111,31 @@ def normalize(x: np.ndarray) -> np.ndarray:
 
 
 def encode_images(session, pixels: np.ndarray) -> np.ndarray:
-    """Batch of preprocess_image tensors -> L2-normalised 768-d vectors (score = dot product)."""
+    """Batch of preprocess_image tensors -> L2-normalised vectors (score = dot product)."""
     return normalize(session.run(["image_embeds"], {"pixel_values": pixels})[0])
 
 
-def encode_texts(session, tokenizer: Tokenizer, texts: list[str]) -> np.ndarray:
-    return normalize(session.run(["text_embeds"], {"input_ids": text_input_ids(tokenizer, texts)})[0])
+def encode_texts(session, table: np.ndarray, tokenizer: Tokenizer, texts: list[str]) -> np.ndarray:
+    """table: the TOKEN_EMBEDDINGS array; looking ids up in it is the text tower's first layer."""
+    embeds = np.asarray(table[text_input_ids(tokenizer, texts)], np.float32)
+    return normalize(session.run(["text_embeds"], {"inputs_embeds": embeds})[0])
+
+
+def providers(requested=()) -> list[str]:
+    """The requested onnxruntime providers, else all available ones except TensorRT (it needs its own libraries
+    and builds engines on first use). Loads onnxruntime-gpu's pip-installed CUDA libraries when CUDA is in the list."""
+    import onnxruntime as ort
+    chosen = list(requested) or [p for p in ort.get_available_providers() if p != "TensorrtExecutionProvider"]
+    if "CUDAExecutionProvider" in chosen:
+        ort.preload_dlls()
+    return chosen
+
+
+def load_text_encoder(files, requested=("CPUExecutionProvider",)):
+    """files: name -> path for TEXT_FILES. -> encode(texts) -> L2-normalised vectors. The token table is
+    memory-mapped: a query reads only its own rows of it. CPU by default: a query is one short text, and the
+    large text tower fails on DirectML (Reshape node error), so browsers never depend on a PC's GPU driver."""
+    import onnxruntime as ort
+    session = ort.InferenceSession(str(files[TEXT_ENCODER]), providers=providers(requested))
+    table, tokenizer = np.load(files[TOKEN_EMBEDDINGS], mmap_mode="r"), load_tokenizer(files[TOKENIZER])
+    return lambda texts: encode_texts(session, table, tokenizer, texts)

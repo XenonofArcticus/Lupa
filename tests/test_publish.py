@@ -17,7 +17,7 @@ import indexer
 import lupa_browser
 import lupa_index
 import publish
-from catalog import Catalog, CatalogError
+from catalog import VECTOR_DIM, Catalog, CatalogError
 from config import Config, Root
 from tests.fakes import BLUE, GREEN, RED, WHITE, FakeImageSession, photo
 
@@ -79,7 +79,7 @@ def test_published_catalog_works_with_the_indexer_gone(tmp_path):
         assert gen.resolve(row["root_id"], row["rel_path"]).is_file()
         assert gen.thumbnail(row["thumb"])[8:12] == b"WEBP"
     assert all(path.is_file() for path in gen.models.values())
-    assert gen.catalog.search(np.eye(768, dtype=np.float32)[0])[0]["rel_path"] == "0.png"   # fake vectors: dim 0 = red
+    assert gen.catalog.search(np.eye(VECTOR_DIM, dtype=np.float32)[0])[0]["rel_path"] == "0.png"   # fake vectors: dim 0 = red
 
     elsewhere = shutil.copytree(cfg.roots[0].path, tmp_path / "mounted-elsewhere")   # another laptop's mapping
     gen = client.open_catalog(cfg.publish_dir, tmp_path / "cache", roots={"family": str(elsewhere)})

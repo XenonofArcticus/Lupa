@@ -40,8 +40,12 @@ def _session(cfg: config.Config, filename: str):
     import onnxruntime as ort          # only scan/search need inference
     path = cfg.models_dir / filename
     if not path.is_file():
-        raise ProvisioningError(f"missing {path} (see README: tools/split_siglip_onnx.py)")
-    return ort.InferenceSession(str(path), providers=list(cfg.providers) or ort.get_available_providers())
+        raise ProvisioningError(f"missing {path} (see README: tools/export_siglip_onnx.py)")
+    providers = embedding.providers(cfg.providers)
+    session = ort.InferenceSession(str(path), providers=providers)
+    if session.get_providers()[0] != providers[0]:
+        log.warning("%s runs on %s, not %s", filename, session.get_providers()[0], providers[0])
+    return session
 
 
 def _derivers(cfg: config.Config):
@@ -117,8 +121,8 @@ def cmd_verify(cfg, args) -> int:
 
 def cmd_search(cfg, args) -> int:
     catalog = Catalog(cfg.work_dir / "catalog", readonly=True)
-    tokenizer = embedding.load_tokenizer(cfg.models_dir / embedding.TOKENIZER)
-    vector = embedding.encode_texts(_session(cfg, embedding.TEXT_ENCODER), tokenizer, [args.query])[0]
+    files = {name: cfg.models_dir / name for name in embedding.TEXT_FILES}
+    vector = embedding.load_text_encoder(files)([args.query])[0]
     roots = {root.id: root.path for root in cfg.roots}
     for row in catalog.search(vector, args.n):
         where = roots[row["root_id"]] / row["rel_path"] if row["root_id"] in roots else f"{row['root_id']}:{row['rel_path']}"

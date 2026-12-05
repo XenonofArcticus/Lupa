@@ -239,7 +239,7 @@ The indexer migrates older catalogs in place when it opens them, using LanceDB `
 | `gps_lat`, `gps_lon`, `gps_source` | decimal degrees from `exif` or `takeout`; null when unknown (0,0 counts as unknown) |
 | `camera_make`, `camera_model` | EXIF |
 | `meta_json` | raw provenance: the EXIF time strings used, and the Takeout title, description, time and geo |
-| `vector`, `vector_recipe` | 768-d L2-normalised SigLIP2 embedding and the recipe that produced it |
+| `vector`, `vector_recipe` | 1024-d L2-normalised SigLIP2 embedding and the recipe that produced it |
 | `indexed_at` | UTC time the row was (re)built |
 | `thumb` | thumbnail key relative to the thumbnails directory (`ab/<hash>-t1.webp`); `""` if none |
 | `place_city`, `place_region`, `place_cc` | nearest place to the GPS position; `""` without one |

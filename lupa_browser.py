@@ -118,11 +118,9 @@ def write_html(gen: client.Generation, query: str, rows: list[dict], out: Path):
 
 
 def cmd_search(gen: client.Generation, args) -> int:
-    import onnxruntime as ort
-    session = ort.InferenceSession(str(gen.models[embedding.TEXT_ENCODER]), providers=ort.get_available_providers())
-    tokenizer = embedding.load_tokenizer(gen.models[embedding.TOKENIZER])
+    encode = embedding.load_text_encoder(gen.models)
     for query in [args.query] if args.query else _queries():
-        rows = gen.catalog.search(embedding.encode_texts(session, tokenizer, [query])[0], args.n)
+        rows = gen.catalog.search(encode([query])[0], args.n)
         for row in rows:
             path = gen.resolve(row["root_id"], row["rel_path"])
             print(f"{row['score']:.3f}  {row['taken_at']:<25}  {path}{'' if path.exists() else '  [offline]'}")

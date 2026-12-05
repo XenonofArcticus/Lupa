@@ -19,11 +19,11 @@ import client  # noqa: E402
 import indexer  # noqa: E402
 import publish  # noqa: E402
 from AppStyles import DARK  # noqa: E402
-from catalog import Catalog, Filters  # noqa: E402
+from catalog import VECTOR_DIM, Catalog, Filters  # noqa: E402
 from config import Config, Root  # noqa: E402
 from tests.fakes import BLUE, GREEN, RED, WHITE, FakeImageSession, photo  # noqa: E402
 
-RED_QUERY = np.eye(768, dtype=np.float32)[0]          # fake vectors: dim 0 = red (tests/fakes.py)
+RED_QUERY = np.eye(VECTOR_DIM, dtype=np.float32)[0]          # fake vectors: dim 0 = red (tests/fakes.py)
 
 
 def shot(path: Path, rgb, day: str, make: str = "", model: str = ""):
@@ -112,8 +112,9 @@ def wait_for(condition, seconds=20.0) -> bool:
     return condition()
 
 
-def test_desktop_app_end_to_end(published, tmp_path):
+def test_desktop_app_end_to_end(published, tmp_path, monkeypatch):
     cfg, _ = published
+    monkeypatch.setattr(browser_gui, "PAGE", 3)            # 4 photos: one full page, then More
     QApplication.instance() or QApplication([])          # must exist before any widget
     shutil.rmtree(cfg.work_dir)                         # only the share is left
     roots, share = {}, {"dir": cfg.publish_dir}
@@ -132,6 +133,10 @@ def test_desktop_app_end_to_end(published, tmp_path):
     window.run_query()
     assert wait_for(lambda: window.shown_token == window.query_token and window.mode[0] == "search")
     assert names(window.table)[0] == "red.png"
+    assert window.table.num_rows == 3 and window.more_button.isVisible()
+    window.more_button.click()
+    assert wait_for(lambda: window.shown_token == window.query_token and window.table.num_rows == 4)
+    assert not window.more_button.isVisible()           # the page was not filled: nothing more
 
     window.open_item(0)
     assert window.stack.currentWidget() is window.viewer

@@ -11,7 +11,7 @@ MODELS_DIR = Path("./models")
 
 class ModelLoaderThread(QThread):
     """Loads the SigLIP2 image/text encoders and face models without blocking the UI."""
-    finished = Signal(ort.InferenceSession, ort.InferenceSession, Tokenizer, FaceAnalysis)
+    finished = Signal(ort.InferenceSession, object, Tokenizer, FaceAnalysis)   # object: embedding.load_text_encoder
     error = Signal(str)
 
     def run(self):
@@ -20,7 +20,7 @@ class ModelLoaderThread(QThread):
 
             tokenizer = embedding.load_tokenizer(MODELS_DIR / embedding.TOKENIZER)
             image_session = ort.InferenceSession(str(MODELS_DIR / embedding.IMAGE_ENCODER), providers=providers)
-            text_session = ort.InferenceSession(str(MODELS_DIR / embedding.TEXT_ENCODER), providers=providers)
+            text_session = embedding.load_text_encoder({n: MODELS_DIR / n for n in embedding.TEXT_FILES})
 
             detector = FaceAnalysis(
                 name="buffalo_sc",

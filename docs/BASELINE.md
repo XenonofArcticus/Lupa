@@ -30,7 +30,7 @@ The upstream PolyForm text names `Required Notice: Copyright (c) 2026 Lucas Oliv
 
 Combined-graph I/O: inputs `input_ids[int64, N×64]` and `pixel_values[float, N×3×224×224]`. Outputs are `logits_per_image`, `logits_per_text`, `text_embeds[N×768]` and `image_embeds[N×768]`.
 
-Split encoders produced by `tools/split_siglip_onnx.py` (onnx 1.23.2):
+Split encoders produced by `tools/split_siglip_onnx.py` (onnx 1.23.2; the tool was removed with the model change below):
 
 | File | Size | sha256 |
 |---|---|---|
@@ -126,6 +126,31 @@ The gate fails when upstream's pad_id=1 is reintroduced.
 - EXIF orientation and white compositing are the deliberate additions; the HF reference leaves both undefined.
 - Decode cost on a 24 MP JPEG, single-threaded CPU: full decode + resize 177 ms, `draft()` + resize 31 ms.
   - `draft()` may return as a speed option only after it passes the fidelity gate on user-approved representative photos, under a new RECIPE_ID.
+
+## Model change: SigLIP 2 Large-384
+
+The owner asked for a stronger model (2026-12-03). Recipe v1's steps are unchanged except the image size.
+- **Model:** `google/siglip2-large-patch16-384` at revision `1b426889ea62b5a72bf9839009a1b184bfc9c178`.
+  - `RECIPE_ID = siglip2-large-patch16-384@1b426889/recipe-v1`.
+  - 384×384 input, 1024-d vectors.
+  - Same tokenizer: the `tokenizer.json` sha256 is identical.
+- **Export:** `tools/export_siglip_onnx.py`, using torch 2.15 with the dynamo exporter, onnx 1.23.2 and onnxscript 0.7.2.
+  - It writes `image_encoder.onnx` and `text_encoder.onnx`.
+  - The text tower's 256k×1024 token table is kept out of the graph as `token_embeddings.npy` (1 GB). With it inside, the text encoder would pass protobuf's 2 GB limit. Clients memory-map the table and read only a query's rows.
+  - The text encoder takes `inputs_embeds`.
+  - Sizes and checksums are in docs/DEPLOYMENT.md.
+- **Gate** (fixture regenerated for this model):
+
+  | Provider | Result |
+  |---|---|
+  | CPU | PASS: cos 1.000000, 16/16 rankings |
+  | CUDA | PASS: cos 1.000000, 16/16 rankings |
+  | DirectML | **Fails at run time**, in both towers (Reshape node errors). Queries therefore run on the CPU by default (`embedding.load_text_encoder`). |
+
+- **Speed:**
+  - Image encoding: 16.9 photos/s on an RTX 2070 SUPER (CUDA, batch 16); 0.5 photos/s on CPU.
+  - A text query on a laptop CPU: 0.3–0.4 s, after about 6 s to load the model.
+- **Earlier catalogs:** a catalog made with the base model (768-d) cannot be indexed into; the indexer refuses it with an explicit message. Index into a new `work_dir`.
 
 ## Design constraints from the run-from-share requirement
 
