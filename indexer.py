@@ -390,7 +390,8 @@ def apply_people_edits(edits_dir: Path, catalog: Catalog) -> tuple[faces.People,
             changed |= people.apply(ops)
         catalog.update_faces([{"face_id": f, "cluster": people.faces[f].cluster, "person": people.faces[f].person,
                                "confirmed": people.faces[f].confirmed} for f in sorted(changed)])
-        catalog.replace_table(catalog.people, PEOPLE, [{"person_id": p, "name": n} for p, n in people.names.items()])
+        catalog.replace_table(catalog.people, PEOPLE, [{"person_id": p, "name": n, "cover": people.covers.get(p, "")}
+                                                       for p, n in people.names.items()])
         (edits_dir / "applied").mkdir(exist_ok=True)
         for path, _ in edits:
             os.replace(path, edits_dir / "applied" / path.name)
@@ -419,6 +420,8 @@ def _write_derived(catalog: Catalog, items, clusterer, sigs: derive.SigIndex, ol
             else:
                 cluster = clusterer.assign(vector) if groupable and clusterer else ""
                 person, confirmed = (clusterer.person_of.get(cluster, "") if clusterer else ""), False
+            # ponytail: a chosen cover on a re-detected photo falls back to automatic (new face id); carry it by
+            # position like the person if re-detection ever becomes common
             face_id = faces.new_id()
             face_rows.append({"face_id": face_id, "asset_id": asset_id, "box": box, "score": score,
                               "cluster": cluster, "person": person, "confirmed": confirmed})

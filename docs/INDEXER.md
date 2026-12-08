@@ -137,6 +137,7 @@ New summary counts: `derived` (unchanged files read again for derived data), `fa
 | `{"op": "name", "name": "Ann", "faces": [...], "clusters": [...]}` | The listed faces become Ann, *confirmed*. Other faces of the listed groups become Ann too, unless confirmed as someone else. A name that exists already (ignoring case) is the same person. |
 | `{"op": "remove", "faces": [...]}` | Not this person: the faces become unnamed and move to a group of their own. |
 | `{"op": "rename", "person": "<id>", "name": "Ann"}` | Renames. Renaming to an existing name merges the two people. |
+| `{"op": "cover", "person": "<id>", "face": "<face id>"}` | The face that shows this person in the People view. If that photo goes, or its faces are found again with a new recipe, the picture is chosen automatically again. |
 
 - **Suggested names:** a face that later joins a named group gets that person *unconfirmed*. The viewer marks it as suggested; uncertain matches are never presented as confirmed.
 - **Face ids are stable:** an edit made against an older catalog still applies, and faces that disappeared since are ignored.
@@ -211,7 +212,7 @@ The test set is a scratch copy of one year of the archive: 9,427 photos (2,332 o
 
 **Share.** Publishing the new tables added 1.1 MB to the share.
 
-## Catalog schema v3
+## Catalog schema v4
 
 The catalog is `work_dir/catalog/`: an embedded LanceDB directory plus `catalog.json`. The manifest records `schema_version`, `recipe_id`, `vector_dim`, counts and timestamps. Code in `catalog.py`.
 
@@ -224,6 +225,7 @@ Schema history:
 - v1 was the initial schema.
 - v2 adds `assets.thumb`.
 - v3 adds `assets.place_city`, `place_region` and `place_cc`, plus the `faces`, `people`, `duplicates` and `ocr` tables.
+- v4 adds `people.cover`.
 
 The indexer migrates older catalogs in place when it opens them, using LanceDB `add_columns`. Data missing after a migration (thumbnails, then faces, signatures and text) is filled in by the following scans without re-embedding. Read-only opens (`verify`, `search`, `scan --dry-run`, clients) never migrate and require the exact version.
 
@@ -270,7 +272,7 @@ Faces, names and text live in their own tables, so that a scan which finds a new
 | Table | Columns |
 |---|---|
 | `faces` | `face_id`, `asset_id`, `box` (x1, y1, x2, y2 in 0..1 of the upright image), `score`, `cluster` (group id; `""` = not grouped), `person` (`""` = unnamed), `confirmed` |
-| `people` | `person_id`, `name` |
+| `people` | `person_id`, `name`, `cover` (the chosen face id; `""` picks automatically) |
 | `duplicates` | `asset_id`, `group` (the primary's asset id), `primary`; only files with copies have a row |
 | `ocr` | `asset_id`, `text`; only photos with text have a row |
 

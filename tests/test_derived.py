@@ -144,6 +144,19 @@ def test_faces_are_grouped_named_in_the_browser_and_names_survive(tmp_path, monk
     assert sorted(people.names.values()) == ["Ann", "Bob"]
     assert people.assets_with_all([f"p:{ann_id}", f"p:{people.person_by_name('Bob')}"]) == frozenset()
 
+    # A chosen picture is kept by the indexer; a rename that only changes capitals keeps the person
+    pick = next(f for f, face in people.faces.items() if face.person == ann_id
+                and f != next(g for g in people.groups(min_photos=1) if g.key == f"p:{ann_id}").cover)
+    faces.write_edit(cfg.edits_dir, [{"op": "cover", "person": ann_id, "face": pick},
+                                     {"op": "rename", "person": ann_id, "name": "ANN"}])
+    scan(cfg, catalog, face_model=model)
+    people = people_of(catalog)
+    assert people.covers == {ann_id: pick} and people.names[ann_id] == "ANN"
+    assert next(g for g in people.groups(min_photos=1) if g.key == f"p:{ann_id}").cover == pick
+    faces.write_edit(cfg.edits_dir, [{"op": "rename", "person": ann_id, "name": "Ann"}])
+    scan(cfg, catalog, face_model=model)
+    people = people_of(catalog)
+
     # A new face recipe re-detects every photo: names, confirmations and removals stay (matched by position)
     monkeypatch.setattr(faces, "FACES_RECIPE", "test-recipe-2")
     summary, catalog = scan(cfg, catalog, face_model=model)
@@ -180,6 +193,16 @@ def test_faces_are_grouped_named_in_the_browser_and_names_survive(tmp_path, monk
     assert {restored.names[p]: photos_of(catalog, restored, f"p:{p}") for p in restored.names} == named
     assert sorted((f.person, f.confirmed) for f in restored.faces.values()) == confirmed
     assert scan(cfg, catalog, face_model=model)[0]["counts"] == {"unchanged": 4}
+
+
+def test_group_picture_prefers_upright_faces():
+    """A face box wider than tall (in pixels) is a face on its side: shown only when no upright face exists."""
+    face = lambda asset, box: faces.Face(asset, box, 0.9, "c1", "", False)  # noqa: E731
+    people = faces.People({"side": face("a", (0.1, 0.4, 0.9, 0.6)),     # big, but lying down
+                           "up": face("b", (0.4, 0.1, 0.6, 0.5)),
+                           "small": face("c", (0.4, 0.4, 0.5, 0.5))})
+    assert people.groups(sizes={"a": (100, 100), "b": (100, 100), "c": (100, 100)})[0].cover == "up"
+    assert people.groups(sizes={"a": (100, 500), "b": (500, 100), "c": (100, 100)})[0].cover == "side"  # pixels
 
 
 def test_a_failing_face_detector_never_costs_the_photo(tmp_path):

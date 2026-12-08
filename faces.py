@@ -140,11 +140,22 @@ class Group:
     cover: str           # face id shown for the group
 
 
-class People:
-    """Who is who: faces (face id -> Face) and names (person id -> name)."""
+def rank(face: Face, sizes: dict | None = None) -> tuple:
+    """Sort key for the face that shows a group, best last: confirmed, upright, then large and sure. A face box
+    wider than tall in the photo is a face on its side (lying down, or a photo stored sideways). sizes: asset id ->
+    (width, height) as displayed; without them the box's own proportions are used."""
+    w, h = (sizes or {}).get(face.asset_id) or (1, 1)
+    box = face.box
+    upright = (box[2] - box[0]) * (w or 1) <= (box[3] - box[1]) * (h or 1)
+    return face.confirmed, upright, face.score * _area(box)
 
-    def __init__(self, faces: dict[str, Face] | None = None, names: dict[str, str] | None = None):
-        self.faces, self.names = faces or {}, names or {}
+
+class People:
+    """Who is who: faces (face id -> Face), names (person id -> name) and chosen pictures (person id -> face id)."""
+
+    def __init__(self, faces: dict[str, Face] | None = None, names: dict[str, str] | None = None,
+                 covers: dict[str, str] | None = None):
+        self.faces, self.names, self.covers = faces or {}, names or {}, covers or {}
         self._by_asset = None                           # asset id -> face ids, built on first use
 
     @classmethod
@@ -156,7 +167,9 @@ class People:
         cols = [faces[c].to_pylist() for c in ("face_id", "asset_id", "score", "cluster", "person", "confirmed")]
         found = {f: Face(a, tuple(b), s or 0.0, c or "", p or "", bool(k))
                  for (f, a, s, c, p, k), b in zip(zip(*cols), boxes)}
-        return cls(found, dict(zip(people["person_id"].to_pylist(), people["name"].to_pylist())))
+        ids = people["person_id"].to_pylist()
+        return cls(found, dict(zip(ids, people["name"].to_pylist())),
+                   {p: c for p, c in zip(ids, people["cover"].to_pylist()) if c})
 
     def person_by_name(self, name: str) -> str | None:
         folded = name.strip().casefold()
@@ -168,7 +181,8 @@ class People:
           {"op": "name", "name": N, "faces": [...], "clusters": [...]}  listed faces become N (confirmed); other
               faces of the listed clusters become N too unless confirmed as someone else
           {"op": "remove", "faces": [...]}           not this person: unnamed, each moved to a cluster of its own
-          {"op": "rename", "person": id, "name": N}  renames; merges into the person already called N, if any"""
+          {"op": "rename", "person": id, "name": N}  renames; merges into the person already called N, if any
+          {"op": "cover", "person": id, "face": F}   the face that shows this person in the People view"""
         changed, self._by_asset = set(), None
         for op in ops:
             kind = op.get("op")
@@ -206,9 +220,13 @@ class People:
                         face.person = other
                         changed.add(face_id)
                 del self.names[pid]
+            elif kind == "cover" and op.get("person") in self.names:
+                if op.get("face") in self.faces:                  # else the photo is gone: keep the automatic one
+                    self.covers[op["person"]] = op["face"]
             else:
                 log.warning("ignoring malformed people edit %r", op)
         self.names = {pid: n for pid, n in self.names.items() if any(f.person == pid for f in self.faces.values())}
+        self.covers = {pid: f for pid, f in self.covers.items() if pid in self.names}
         return changed
 
     def cluster_persons(self) -> dict[str, str]:
@@ -219,8 +237,9 @@ class People:
                 votes[face.cluster][face.person] += 1
         return {c: v.most_common(1)[0][0] for c, v in votes.items()}
 
-    def groups(self, min_photos: int = MIN_GROUP) -> list[Group]:
-        """Named people (alphabetical), then unnamed clusters with at least min_photos photos (largest first)."""
+    def groups(self, min_photos: int = MIN_GROUP, sizes: dict | None = None) -> list[Group]:
+        """Named people (alphabetical), then unnamed clusters with at least min_photos photos (largest first).
+        The cover is the person's chosen face, else the best by rank() (sizes: see there)."""
         members = defaultdict(list)
         for face_id, face in self.faces.items():
             if face.person:
@@ -235,7 +254,8 @@ class People:
             photos = len({faces[f].asset_id for f in ids})
             if unnamed and photos < min_photos:
                 continue
-            cover = max(ids, key=lambda f: (faces[f].confirmed, faces[f].score * _area(faces[f].box)))
+            chosen = None if unnamed else self.covers.get(key[2:])
+            cover = chosen if chosen in ids else max(ids, key=lambda f: rank(faces[f], sizes))
             groups.append(Group(key, "" if unnamed else self.names.get(key[2:], ""), tuple(ids), photos, cover))
         return sorted(groups, key=lambda g: (not g.name, g.name.casefold(), -g.photos, g.key))
 

@@ -57,8 +57,10 @@ family = 'P:\Family'
   - The side panel also lists the people in the photo (a name links to all their photos; "suggested" marks a name the indexer inferred), the place, text recognised in the photo, and the other files of the same photo.
 - **Find similar:** shows photos that look like the one in the viewer, using its stored embedding. No model is needed for this.
 - **People:** named people first, then unnamed groups of similar faces with at least 3 photos, largest first.
-  - Double-click a group for its photos; select several (Ctrl+click) and press **Show photos** for photos showing all of them. The active people filters appear as buttons under the search box; click one to remove it.
-  - **Name…** names a group (or renames a person; an existing name merges the two). In the viewer, "name…" names a single face and "not them" removes a wrong one.
+  - Each group's picture is the person's chosen face, else the best upright one. A face wider than tall is lying on its side and is used only when the group has no upright face.
+  - Click a group to see it in the side panel: the face sharp from the original, the whole photo with the face marked, and up to 24 more of its faces (one per photo; click one to see it). **Open photo** opens it in the viewer, and **Use as picture** makes it a named person's picture.
+  - Double-click a group for its photos; select several (Ctrl+click or Shift+click) and press **Show photos** for photos showing all of them. The active people filters appear as buttons under the search box; click one to remove it.
+  - **Name…** names the selected groups as one person, or renames a person; a name already in use merges them. The name is kept exactly as typed, so a rename can correct capitals. In the viewer, "name…" names a single face and "not them" removes a wrong one.
   - Changes show at once on this computer and reach every other browser after the indexer's next run and publish.
 - **Copies:** files that are the same photo (copied, resized, exported from RAW, rotated) appear once, marked "+N". Tick **Copies** to show every file.
 - **Warnings:** a yellow banner appears in two cases.

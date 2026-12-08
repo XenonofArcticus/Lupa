@@ -215,6 +215,7 @@ def test_schema_v1_catalog_is_migrated_and_thumbnails_backfilled(tmp_path):
     cfg = setup(tmp_path)
     catalog = index(cfg)
     catalog.assets.drop_columns(["thumb", "place_city", "place_region", "place_cc"])   # a schema v1 catalog
+    catalog.people.drop_columns(["cover"])
     catalog.manifest["schema_version"] = 1
     (catalog.path / "catalog.json").write_text(json.dumps(catalog.manifest))
     with pytest.raises(CatalogError):

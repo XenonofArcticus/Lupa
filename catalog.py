@@ -36,7 +36,7 @@ import pyarrow as pa
 
 import embedding
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 VECTOR_DIM = 1024
 FACE_DIM = 512
 SIG_BYTES = 32 * 32
@@ -55,7 +55,8 @@ ASSETS = pa.schema([
 ])
 MIGRATIONS = {1: lambda catalog: catalog.assets.add_columns({"thumb": "''"}),         # from version -> next version
               2: lambda catalog: catalog.assets.add_columns({"place_city": "''", "place_region": "''",
-                                                             "place_cc": "''"})}
+                                                             "place_cc": "''"}),
+              3: lambda catalog: catalog.people.add_columns({"cover": "''"})}
 ERRORS = pa.schema([
     ("key", pa.string()), ("root_id", pa.string()), ("rel_path", pa.string()), ("size", pa.int64()),
     ("mtime_ns", pa.int64()), ("stage", pa.string()), ("error", pa.string()), ("attempts", pa.int32()),
@@ -65,7 +66,8 @@ FACES = pa.schema([
     ("face_id", pa.string()), ("asset_id", pa.string()), ("box", pa.list_(pa.float32(), 4)), ("score", pa.float32()),
     ("cluster", pa.string()), ("person", pa.string()), ("confirmed", pa.bool_()),
 ])
-PEOPLE = pa.schema([("person_id", pa.string()), ("name", pa.string())])
+PEOPLE = pa.schema([("person_id", pa.string()), ("name", pa.string()),
+                    ("cover", pa.string())])                   # v4: chosen face id ('' = automatic)
 DUPLICATES = pa.schema([("asset_id", pa.string()), ("group", pa.string()), ("primary", pa.bool_())])
 OCR = pa.schema([("asset_id", pa.string()), ("text", pa.string())])
 # private

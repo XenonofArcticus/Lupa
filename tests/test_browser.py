@@ -222,11 +222,22 @@ def test_people_duplicates_and_understood_queries_in_the_app(tmp_path, monkeypat
     assert sorted(g.photos for g in groups) == [3, 3] and window.people_page.list.count() == 2
     assert wait_for(lambda: len(window.people_page.crops) == 2)                 # face crops from the packs
     ann = next(g for g in groups if window.people.faces[g.cover].box[0] < 0.5)
+    page = window.people_page
+    window.show_people_page()
+    page.list.setCurrentItem(page.items[ann.key])               # the side panel: close-up, photo, more faces
+    assert page.panel.isVisible() and page.samples.count() == 3               # one face per photo
+    assert wait_for(lambda: page.closeup.pixmap() is not None and not page.closeup.pixmap().isNull()
+                    and not page.photo.pixmap().isNull())
     monkeypatch.setattr(browser_gui, "ask_name", lambda *a: "Ann")
-    window.name_group(ann.key)                                   # writes an edit file, previewed at once
+    window.name_groups([ann.key])                                # writes an edit file, previewed at once
     assert len(list(edits.glob("*.json"))) == 1
     assert wait_for(lambda: sorted(window.people.names.values()) == ["Ann"])
     ann_key = f"p:{window.people.person_by_name('Ann')}"
+    assert wait_for(lambda: page.group is not None and page.group.key == ann_key)      # still selected, renamed
+    other = next(f for f in window.people.faces if window.people.faces[f].person == ann_key[2:] and f != ann.cover)
+    page.set_cover.emit(ann_key[2:], other)                      # "Use as picture"
+    assert wait_for(lambda: next(g for g in window.groups if g.key == ann_key).cover == other)
+    assert len(list(edits.glob("*.json"))) == 2
     window.show_people([ann_key])
     assert wait_for(lambda: ready() and window.table.num_rows == 3)
     assert names(window.table) == ["both.png", "ann2.png", "ann1.png"] and window.chip_row.isVisible()
@@ -253,4 +264,29 @@ def test_people_duplicates_and_understood_queries_in_the_app(tmp_path, monkeypat
     assert "orig-small.jpg" in window.viewer.info.text()         # the other copy, linked
     window.open_item(names(window.table).index("receipt.png"))
     assert "HOME DEPOT" in window.viewer.info.text()
+
+    bob = next(g for g in window.groups if not g.name)          # several groups at once: one person
+    monkeypatch.setattr(browser_gui, "ask_name", lambda *a: "aNN")
+    window.name_groups([ann_key, bob.key])
+    assert wait_for(lambda: list(window.people.names.values()) == ["aNN"] and len(window.groups) == 1)
     window.close()
+
+
+def test_name_dialog_keeps_capitals_as_typed():
+    """Correcting 'ANn' to 'Ann': typed + Enter must not be swapped for the existing name (an editable combo box
+    did exactly that)."""
+    from PySide6.QtCore import Qt, QTimer
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QLineEdit
+    QApplication.instance() or QApplication([])
+
+    def answer(text):
+        dialog = QApplication.activeModalWidget()
+        edit = dialog.findChild(QLineEdit)
+        edit.selectAll()
+        QTest.keyClicks(edit, text)
+        QTest.keyClick(edit, Qt.Key.Key_Return)
+        QTimer.singleShot(2000, dialog, dialog.reject)    # never hang the suite if Enter did not close it
+    for typed in ["Ann Lee", "ann lee"]:
+        QTimer.singleShot(0, lambda: answer(typed))
+        assert browser_gui.ask_name(None, ["ANn Lee", "Bob"], "Rename", "ANn Lee") == typed

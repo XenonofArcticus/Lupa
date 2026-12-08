@@ -24,10 +24,10 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
 from PIL import Image
-from PySide6.QtCore import (QDate, QLocale, QObject, QPointF, QRect, QRectF, QSettings, QSize, QStringListModel, Qt,
-                            QThreadPool, QTimer, QUrl, Signal)
-from PySide6.QtGui import (QAction, QColor, QDesktopServices, QFont, QIcon, QImage, QKeySequence, QPainter, QPixmap,
-                           QPixmapCache)
+from PySide6.QtCore import (QDate, QItemSelectionModel, QLocale, QObject, QPointF, QRect, QRectF, QSettings, QSize,
+                            QStringListModel, Qt, QThreadPool, QTimer, QUrl, Signal)
+from PySide6.QtGui import (QAction, QColor, QDesktopServices, QFont, QIcon, QImage, QKeySequence, QPainter, QPen,
+                           QPixmap, QPixmapCache)
 from PySide6.QtWidgets import (QAbstractItemView, QAbstractScrollArea, QApplication, QButtonGroup, QCheckBox,
                                QComboBox, QCompleter, QDateEdit, QFileDialog, QGraphicsPixmapItem, QGraphicsScene,
                                QGraphicsView, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListView, QListWidget,
@@ -54,6 +54,7 @@ PIXMAP_CACHE_KB = 256 * 1024
 HISTORY = 50
 ANY_DATE = QDate(1800, 1, 1)
 FACE_ICON = 112
+CLOSEUP, PANEL, SAMPLES = 240, 360, 24   # People view side panel: close-up size, photo width, faces offered
 
 
 # ── layout ───────────────────────────────────────────────────────────────────
@@ -138,9 +139,15 @@ def face_crop(image: QImage, box, size: int) -> QImage:
         size, size, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
 
 
-def ask_name(parent, names, title: str) -> str:
-    name, ok = QInputDialog.getItem(parent, "Lupa", title, [""] + sorted(names, key=str.casefold), 0, True)
-    return name.strip() if ok else ""
+def ask_name(parent, names, title: str, text: str = "") -> str:
+    """The name exactly as typed. Existing names are offered as you type, in any case, but never replace what was
+    typed (a combo box would swap 'Ann Lee' for an existing 'ANn Lee', so capitals could never be corrected)."""
+    dialog = QInputDialog(parent, windowTitle="Lupa", labelText=title, textValue=text)
+    completer = QCompleter(sorted(names, key=str.casefold), dialog)
+    completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+    completer.setFilterMode(Qt.MatchFlag.MatchContains)
+    dialog.findChild(QLineEdit).setCompleter(completer)
+    return dialog.textValue().strip() if dialog.exec() else ""
 
 
 # ── background work ──────────────────────────────────────────────────────────
@@ -430,43 +437,88 @@ def _crop(pixmap: QPixmap, rect: QRectF) -> QRectF:
 
 # ── people ───────────────────────────────────────────────────────────────────
 class _IconRelay(QObject):
-    ready = Signal(int, str, str, QImage)  # (token, group key, face id, face crop)
+    ready = Signal(int, str, str, QImage)  # (token, group key or '' for the side panel, face id, face crop)
+    preview = Signal(int, str, QImage)     # (preview token, 'photo' or 'closeup', image)
+
+
+def _icon_list(size: int, extra: int, theme: dict, **kwargs) -> QListWidget:
+    """An icon grid whose selection shows (the app style draws selected items in the background colour)."""
+    view = QListWidget(viewMode=QListView.ViewMode.IconMode, movement=QListView.Movement.Static,
+                       resizeMode=QListView.ResizeMode.Adjust, wordWrap=True, uniformItemSizes=True, **kwargs)
+    view.setIconSize(QSize(size, size))
+    view.setGridSize(QSize(size + extra, size + extra))
+    accent = QColor(theme["accent"])
+    view.setStyleSheet(f"QListWidget::item:selected {{ background: rgba({accent.red()}, {accent.green()}, "
+                       f"{accent.blue()}, 110); border: 2px solid {theme['accent']}; }}")
+    return view
 
 
 class PeoplePage(QWidget):
-    """Named people, then unnamed groups of similar faces (largest first). One list item per group, not per photo."""
+    """Named people, then unnamed groups of similar faces (largest first), one list item per group, not per photo.
+    Beside it, the group under the cursor: its face sharp from the original, the whole photo with the face marked,
+    and more of its faces (one per photo) to look at and, for a named person, to choose as their picture."""
     show_people = Signal(list)            # group keys: photos showing all of them
-    name_group = Signal(str)
+    name_groups = Signal(list)            # group keys: one name for all of them
+    open_asset = Signal(str)
+    set_cover = Signal(str, str)          # (person id, face id)
 
     def __init__(self, theme: dict, parent=None):
         super().__init__(parent)
-        self.gen, self.token, self.items, self.crops = None, 0, {}, {}     # crops: face id -> QIcon
-        self.list = QListWidget(viewMode=QListView.ViewMode.IconMode, movement=QListView.Movement.Static,
-                                resizeMode=QListView.ResizeMode.Adjust, wordWrap=True, uniformItemSizes=True,
-                                selectionMode=QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.list.setIconSize(QSize(FACE_ICON, FACE_ICON))
-        self.list.setGridSize(QSize(FACE_ICON + 36, FACE_ICON + 32))
+        self.theme, self.gen, self.people, self.groups, self.sizes = theme, None, None, [], {}
+        self.token, self.items, self.crops = 0, {}, {}                     # crops: face id -> QIcon
+        self.group, self.face_id, self.preview_token, self.sample_items = None, "", 0, {}
+        self.list = _icon_list(FACE_ICON, 36, theme, selectionMode=QAbstractItemView.SelectionMode.ExtendedSelection)
         self.list.itemActivated.connect(lambda item: self.show_people.emit([item.data(Qt.ItemDataRole.UserRole)]))
         self.list.itemSelectionChanged.connect(self._selection)
         self.summary = QLabel()
         self.summary.setStyleSheet(f"color: {theme['text_secondary']}")
-        self.show_button = QPushButton("Show photos", toolTip="Photos showing everyone selected (Ctrl+click to "
-                                                              "select several)", enabled=False)
+        self.show_button = QPushButton("Show photos", toolTip="Photos showing everyone selected", enabled=False)
         self.show_button.clicked.connect(lambda: self.show_people.emit(self.selected()))
         self.name_button = QPushButton("Name…", enabled=False)
-        self.name_button.clicked.connect(lambda: self.name_group.emit(self.selected()[0]))
+        self.name_button.clicked.connect(lambda: self.name_groups.emit(self.selected()))
         bar = QHBoxLayout()
         bar.addWidget(self.summary, 1)
         bar.addWidget(self.show_button)
         bar.addWidget(self.name_button)
+
+        self.title = QLabel(wordWrap=True, textFormat=Qt.TextFormat.PlainText)
+        self.title.setStyleSheet("font-weight: bold")
+        self.closeup = QLabel(alignment=Qt.AlignmentFlag.AlignCenter)
+        self.closeup.setFixedSize(CLOSEUP, CLOSEUP)
+        self.photo = QLabel(alignment=Qt.AlignmentFlag.AlignCenter)
+        self.photo.setFixedSize(PANEL, PANEL * 3 // 4)
+        self.samples = _icon_list(56, 8, theme)
+        self.samples.currentItemChanged.connect(
+            lambda item, _: item is not None and self._show_face(item.data(Qt.ItemDataRole.UserRole)))
+        open_button = QPushButton("Open photo", toolTip="This photo full size, with everything known about it")
+        open_button.clicked.connect(lambda: self.open_asset.emit(self.people.faces[self.face_id].asset_id))
+        self.cover_button = QPushButton("Use as picture")
+        self.cover_button.clicked.connect(lambda: self.set_cover.emit(self.group.key[2:], self.face_id))
+        buttons = QHBoxLayout()
+        buttons.addWidget(open_button)
+        buttons.addWidget(self.cover_button)
+        self.panel = QWidget(visible=False)
+        self.panel.setFixedWidth(PANEL + 16)
+        side = QVBoxLayout(self.panel)
+        side.setContentsMargins(8, 0, 0, 0)
+        side.addWidget(self.title)
+        side.addWidget(self.closeup, 0, Qt.AlignmentFlag.AlignHCenter)
+        side.addWidget(self.photo)
+        side.addLayout(buttons)
+        side.addWidget(QLabel("More of their faces (click one):"))
+        side.addWidget(self.samples, 1)
+        body = QHBoxLayout()
+        body.addWidget(self.list, 1)
+        body.addWidget(self.panel)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addLayout(bar)
-        layout.addWidget(self.list, 1)
+        layout.addLayout(body, 1)
         self.placeholder = QPixmap(FACE_ICON, FACE_ICON)
         self.placeholder.fill(QColor(theme["surface_hover"]))
         self.relay = _IconRelay()
         self.relay.ready.connect(self._icon)
+        self.relay.preview.connect(self._preview)
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(4)
         self.editable = False
@@ -477,17 +529,32 @@ class PeoplePage(QWidget):
     def _selection(self):
         n = len(self.list.selectedItems())
         self.show_button.setEnabled(n > 0)
-        self.name_button.setEnabled(self.editable and n == 1)
+        self.name_button.setEnabled(self.editable and n > 0)
+        self.name_button.setText(f"Name {n} as one person…" if n > 1 else "Name…")
+        item = self.list.currentItem()
+        key = item.data(Qt.ItemDataRole.UserRole) if item is not None and item.isSelected() else None
+        if key != (self.group.key if self.group else None):
+            self._show_group(key)
 
-    def set_people(self, gen: client.Generation, people: facelib.People, groups: list, editable: bool):
+    def set_people(self, gen: client.Generation, people: facelib.People, groups: list, editable: bool,
+                   sizes: dict | None = None):
+        """sizes: asset id -> (width, height), for choosing upright faces."""
         if gen is not self.gen:
             self.crops = {}
-        self.gen, self.editable, self.token = gen, editable, self.token + 1
+        covers = {g.key: g.cover for g in self.groups}      # selection follows faces: naming changes a group's key
+        keep, current = {covers.get(k) for k in self.selected()} - {None}, self.list.currentItem()
+        current = covers.get(current.data(Qt.ItemDataRole.UserRole)) if current is not None else None
+        self.gen, self.people, self.groups, self.sizes = gen, people, groups, sizes or {}
+        self.editable, self.token, self.group = editable, self.token + 1, None
+        self.panel.hide()                                   # shown again below if a group stays selected
         named = sum(1 for g in groups if g.name)
-        self.summary.setText(f"{named} named, {len(groups) - named} unnamed groups of similar faces"
+        self.summary.setText(f"{named} named, {len(groups) - named} unnamed groups of similar faces  ·  click to look, "
+                             "Ctrl+click or Shift+click to select several"
                              + ("" if editable else "  ·  naming is off: set people_edits in browser.toml"))
-        self.name_button.setToolTip("Name this person, or rename them" if editable else
+        self.name_button.setToolTip("Name the selected group, or rename a person; groups named alike become one "
+                                    "person" if editable else
                                     "Naming needs an edits folder (people_edits in browser.toml, or --people-edits)")
+        self.list.blockSignals(True)                        # rebuilt after every edit: keep what was selected
         self.list.clear()
         self.items = {}
         for g in groups:
@@ -497,10 +564,85 @@ class PeoplePage(QWidget):
             item.setToolTip(f"{people.label(g.key)}: {g.photos:,} photos, {len(g.faces):,} faces")
             self.list.addItem(item)
             self.items[g.key] = item
+            if current in g.faces:
+                self.list.setCurrentItem(item, QItemSelectionModel.SelectionFlag.NoUpdate)
+            if keep and not keep.isdisjoint(g.faces):
+                item.setSelected(True)
+        self.list.blockSignals(False)
         covers = [(g.key, g.cover, people.faces[g.cover]) for g in groups if g.cover not in self.crops]
         for i in range(4):                                  # four readers: one SMB round trip each at a time
             self.pool.start(partial(self._load_icons, gen, covers[i::4], self.token))
         self._selection()
+
+    def _show_group(self, key: str | None):
+        self.group = next((g for g in self.groups if g.key == key), None) if key else None
+        self.panel.setVisible(self.group is not None)
+        self.samples.blockSignals(True)
+        self.samples.clear()
+        self.sample_items = {}
+        if self.group is None:
+            self.samples.blockSignals(False)
+            return
+        g, faces = self.group, self.people.faces
+        self.title.setText(f"{g.name or 'Unnamed person'}  ·  {g.photos:,} photo{'s' if g.photos != 1 else ''}")
+        shown, seen = [g.cover], {faces[g.cover].asset_id}
+        for f in sorted(g.faces, key=lambda f: facelib.rank(faces[f], self.sizes), reverse=True):
+            if len(shown) == SAMPLES:
+                break
+            if faces[f].asset_id not in seen:
+                shown.append(f)
+                seen.add(faces[f].asset_id)
+        for f in shown:
+            item = QListWidgetItem(self.crops.get(f) or QIcon(self.placeholder), "")
+            item.setData(Qt.ItemDataRole.UserRole, f)
+            self.samples.addItem(item)
+            self.sample_items[f] = item
+        self.samples.setCurrentRow(0)
+        self.samples.blockSignals(False)
+        self.pool.start(partial(self._load_icons, self.gen, [("", f, faces[f]) for f in shown if f not in self.crops],
+                                self.token))
+        self._show_face(g.cover)
+
+    def _show_face(self, face_id: str):
+        self.face_id, self.preview_token = face_id, self.preview_token + 1
+        named = self.group.key.startswith("p:")
+        self.cover_button.setEnabled(self.editable and named and face_id != self.group.cover)
+        self.cover_button.setToolTip("Show this person with this face in the list" if named
+                                     else "Name this person first")
+        self.closeup.setPixmap(QPixmap())
+        self.photo.setPixmap(QPixmap())
+        self.pool.start(partial(self._load_preview, self.gen, self.people.faces[face_id], self.preview_token))
+
+    def _load_preview(self, gen, face: facelib.Face, token: int):     # worker thread
+        row = gen.catalog.asset(face.asset_id)
+        if row is None or token != self.preview_token:
+            return
+        data = gen.thumbnail(row["thumb"])
+        thumb = QImage.fromData(data, "WEBP") if data else QImage()
+        if not thumb.isNull():
+            self.relay.preview.emit(token, "photo", thumb)
+            self.relay.preview.emit(token, "closeup", face_crop(thumb, face.box, CLOSEUP))   # soft, until...
+        try:
+            original = _load_original(gen.resolve(row["root_id"], row["rel_path"]))
+        except Exception:                 # offline, moved or unreadable: the thumbnail's close-up stays
+            return
+        if token == self.preview_token:
+            self.relay.preview.emit(token, "closeup", face_crop(original, face.box, CLOSEUP))  # ...the sharp one
+
+    def _preview(self, token: int, kind: str, image: QImage):
+        if token != self.preview_token:
+            return
+        if kind == "closeup":
+            self.closeup.setPixmap(QPixmap.fromImage(image))
+            return
+        pixmap = QPixmap.fromImage(image.scaled(self.photo.size(), Qt.AspectRatioMode.KeepAspectRatio,
+                                                Qt.TransformationMode.SmoothTransformation))
+        box, w, h = self.people.faces[self.face_id].box, pixmap.width(), pixmap.height()
+        painter = QPainter(pixmap)
+        painter.setPen(QPen(QColor(self.theme["accent"]), 2))
+        painter.drawRect(QRectF(box[0] * w, box[1] * h, (box[2] - box[0]) * w, (box[3] - box[1]) * h))
+        painter.end()
+        self.photo.setPixmap(pixmap)
 
     def _load_icons(self, gen, covers, token):             # worker thread
         thumbs = {}
@@ -519,6 +661,8 @@ class PeoplePage(QWidget):
         self.crops[face_id] = QIcon(QPixmap.fromImage(image))
         if token == self.token and key in self.items:
             self.items[key].setIcon(self.crops[face_id])
+        if face_id in self.sample_items:
+            self.sample_items[face_id].setIcon(self.crops[face_id])
 
 
 # ── the viewer ───────────────────────────────────────────────────────────────
@@ -711,7 +855,7 @@ class MainWindow(QMainWindow):
         self.gen, self.encoder, self.table, self.mode = None, None, None, ("browse",)
         self.limit, self.query_token, self.pending_query, self.loading_more = PAGE, 0, None, False
         self.encoder_loading, self.shown_token, self.raw_rows = False, -1, 0
-        self.dups, self.people, self.texts, self.paths = Duplicates(), None, {}, None
+        self.dups, self.people, self.texts, self.paths, self.sizes = Duplicates(), None, {}, None, {}
         self.person_filter, self.parsed, self.place_names, self.groups = [], None, {}, []
         self.db = QThreadPool(self)
         self.db.setMaxThreadCount(1)                    # one catalog query at a time
@@ -784,7 +928,9 @@ class MainWindow(QMainWindow):
         self.viewer.link.connect(self._link)
         self.people_page = PeoplePage(theme)
         self.people_page.show_people.connect(self.show_people)
-        self.people_page.name_group.connect(self.name_group)
+        self.people_page.name_groups.connect(self.name_groups)
+        self.people_page.open_asset.connect(lambda asset_id: self._link(f"asset:{asset_id}"))
+        self.people_page.set_cover.connect(lambda pid, face: self.edit([{"op": "cover", "person": pid, "face": face}]))
         self.stack = QStackedWidget()
         for page in (self.grid, self.viewer, self.people_page):
             self.stack.addWidget(page)
@@ -855,13 +1001,13 @@ class MainWindow(QMainWindow):
         if error is not None:
             self.statusBar().showMessage(f"People unavailable: {type(error).__name__}: {error}")
             return
-        self.people, self.groups, texts = result
+        self.people, self.groups, self.sizes, texts = result
         if texts is not None:
             self.texts = texts
         self._people_changed()
 
     def _people_changed(self):
-        self.people_page.set_people(self.gen, self.people, self.groups, self.edits_dir is not None)
+        self.people_page.set_people(self.gen, self.people, self.groups, self.edits_dir is not None, self.sizes)
         self._update_chips()
         if self.stack.currentWidget() is self.viewer and self.viewer.row:
             self.viewer.set_extra(self._details(self.viewer.row))
@@ -1154,18 +1300,26 @@ class MainWindow(QMainWindow):
         elif kind == "name" and (name := ask_name(self, self.people.names.values(), "Who is this?")):
             self.edit([{"op": "name", "name": name, "faces": [value], "clusters": []}])
 
-    def name_group(self, key: str):
-        group = next((g for g in self.groups if g.key == key), None)
-        if group is None or self.edits_dir is None:
+    def name_groups(self, keys: list[str]):
+        """One name for the groups: unnamed ones are named, named people renamed (a name in use merges them)."""
+        groups = [g for g in self.groups if g.key in keys]
+        if not groups or self.edits_dir is None:
             return
-        name = ask_name(self, self.people.names.values(), f"Who is this? ({group.photos:,} photos)"
-                        if not group.name else f"Rename {group.name} (an existing name merges the two):")
-        if not name:
-            return
-        if key.startswith("c:"):
-            self.edit([{"op": "name", "name": name, "faces": list(group.faces), "clusters": [key[2:]]}])
+        named, unnamed = [g for g in groups if g.name], [g for g in groups if not g.name]
+        photos = sum(g.photos for g in groups)
+        if len(groups) == 1 and named:
+            title, text = f"Rename {named[0].name} (a name already in use merges the two):", named[0].name
         else:
-            self.edit([{"op": "rename", "person": key[2:], "name": name}])
+            title, text = (f"Who is this? ({photos:,} photos" + (f" in {len(groups)} groups)" if len(groups) > 1
+                                                                  else ")"), "")
+        name = ask_name(self, self.people.names.values(), title, text)
+        if not name or (len(groups) == 1 and name == groups[0].name):
+            return
+        ops = [{"op": "rename", "person": g.key[2:], "name": name} for g in named]
+        if unnamed:
+            ops.append({"op": "name", "name": name, "faces": [f for g in unnamed for f in g.faces],
+                        "clusters": [g.key[2:] for g in unnamed]})
+        self.edit(ops)
 
     def edit(self, ops: list[dict]):
         """Record a people edit for the indexer and preview it here."""
@@ -1174,12 +1328,12 @@ class MainWindow(QMainWindow):
         except OSError as e:
             QMessageBox.warning(self, "Lupa", f"Could not save the change in {self.edits_dir}: {e}")
             return
-        old = self.people
+        old, sizes = self.people, self.sizes
 
         def apply():                                      # a copy: a query may be reading the old one meanwhile
             people = copy.deepcopy(old)
             people.apply(ops)
-            return _indexed(people) + (None,)
+            return _indexed(people, sizes) + (None,)
         run_async(self.db, apply, self._edited)
 
     def _edited(self, result, error):
@@ -1210,13 +1364,15 @@ def _load_people(gen: client.Generation, edits_dir: Path | None):
     people = facelib.People.from_tables(gen.catalog.face_state(), gen.catalog.people_table())
     for _, ops in facelib.pending_edits(edits_dir):
         people.apply(ops)
-    return _indexed(people) + (gen.catalog.texts(),)
+    t = gen.catalog.asset_columns(["asset_id", "width", "height"])
+    sizes = dict(zip(t["asset_id"].to_pylist(), zip(t["width"].to_pylist(), t["height"].to_pylist())))
+    return _indexed(people, sizes) + (gen.catalog.texts(),)
 
 
-def _indexed(people: facelib.People) -> tuple:
-    """(people, groups), with the per-photo index built: the slow parts (seconds at ~1M faces), done off the UI."""
+def _indexed(people: facelib.People, sizes: dict) -> tuple:
+    """(people, groups, sizes), with the per-photo index built: the slow parts (seconds at ~1M faces), off the UI."""
     people.in_photo("")
-    return people, people.groups()
+    return people, people.groups(sizes=sizes), sizes
 
 
 def _text_encoder(gen: client.Generation):
