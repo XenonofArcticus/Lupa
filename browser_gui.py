@@ -46,7 +46,6 @@ try:
 except ImportError:
     pass
 
-Image.MAX_IMAGE_PIXELS = 400_000_000      # own archive, not untrusted input; stitched panoramas exceed Pillow's default
 PAGE = 1000                               # search results per page; the More button loads the next page
 ROW_HEIGHT, MIN_ROW, MAX_ROW = 200, 100, 480
 GAP, HEADER_H = 4, 44
@@ -675,8 +674,8 @@ class Viewer(QWidget):
 
 
 def _load_original(path: Path) -> QImage:                # worker thread
-    data = io.BytesIO(path.read_bytes())                  # one sequential read over SMB, for RAW and others alike
-    image = embedding.load_image(data, raw=path.suffix.lower() in embedding.RAW_EXTS)
+    data = path.read_bytes()                              # one sequential read over SMB, for RAW and others alike
+    image = embedding.load_image(io.BytesIO(data), raw=embedding.is_raw(path.suffix, data))
     data = image.tobytes("raw", "RGB")
     return QImage(data, image.width, image.height, 3 * image.width, QImage.Format.Format_RGB888).copy()
 

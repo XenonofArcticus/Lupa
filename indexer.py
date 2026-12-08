@@ -311,13 +311,14 @@ def _prepare(work: Work, full: bool, thumbs_dir: Path, face_model=None, ocr_engi
             return Result("touched", work, size, mtime_ns, digest)
         stage = "decode"
         ext = os.path.splitext(work.found.rel_path)[1].lower()
+        raw = embedding.is_raw(ext, data)
         if work.kind == "derive":
-            image = embedding.load_image(io.BytesIO(data), raw=ext in RAW_EXTS)
+            image = embedding.load_image(io.BytesIO(data), raw=raw)
             derived = _derive(image, digest, work.derived, face_model, ocr_engine, retry, row and row.content_hash)
             return Result("derived", work, size, mtime_ns, digest, thumb=_thumbnail(image, thumbs_dir, digest),
                           derived=derived)
         sidecar = _sidecar(work.found.sidecar)
-        if ext in RAW_EXTS:
+        if raw:
             preview = embedding.open_raw_preview(io.BytesIO(data))
             meta = metadata.extract_raw(data, ext, preview.image, preview.size, preview.orientation, preview.taken_at,
                                         mtime_ns, sidecar)

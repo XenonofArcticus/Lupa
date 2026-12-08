@@ -217,6 +217,17 @@ def test_raw_jpeg_pair_is_one_photo(tmp_path):
     assert summary["counts"] == {"unchanged": 1, "failed": 1}, "now attempted (and the stand-in is no real RAW)"
 
 
+@pytest.mark.skipif(not indexer.RAW_EXTS, reason="rawpy not installed")
+def test_misnamed_and_truncated_photos_index(tmp_path):
+    """Real archives hold JPEGs under RAW names (phone .DNG) and JPEGs cut short by a few bytes: both index."""
+    src = tmp_path / "photos"
+    data = photo(src / "a.jpg", RED).read_bytes()
+    (src / "phone.DNG").write_bytes(data)
+    (src / "cut.jpg").write_bytes(data[:-20])
+    summary, catalog, _ = run(make_cfg(tmp_path, {"family": src}))
+    assert "failed" not in summary["counts"] and set(assets(catalog)) == {"a.jpg", "phone.DNG", "cut.jpg"}
+
+
 @pytest.mark.skipif(not (RAW_SAMPLES and indexer.RAW_EXTS), reason="set LUPA_RAW_SAMPLES to a folder of camera RAWs")
 def test_raw_samples(tmp_path):
     """Real RAWs (e.g. CC0 samples from raw.pixls.us): every file indexes with EXIF time, camera and an upright

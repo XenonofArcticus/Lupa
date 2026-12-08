@@ -4,7 +4,8 @@ Matches the HF transformers reference for google/siglip2-large-patch16-384 exact
 tests/test_reference_fidelity.py), plus two deliberate additions the reference leaves undefined: EXIF orientation is
 applied, and transparency is composited onto white (transformers' convert_rgb convention).
 Camera RAW files use the camera-rendered JPEG preview embedded in the file, oriented by the RAW's own orientation
-(LibRaw `flip`; previews are stored in sensor orientation); a half-size LibRaw demosaic is the fallback.
+(LibRaw `flip`; previews are stored in sensor orientation); a half-size LibRaw demosaic is the fallback. A file with a
+RAW name whose bytes are a JPEG or PNG (phone .DNG) is decoded as what it is; a file cut short decodes as far as it goes.
 Anything that changes the vectors produced here needs a new RECIPE_ID and a re-embed. No Qt imports: shared by the
 GUI threads, tools and tests.
 """
@@ -13,8 +14,11 @@ from dataclasses import dataclass
 from datetime import datetime
 
 import numpy as np
-from PIL import Image, ImageOps
+from PIL import Image, ImageFile, ImageOps
 from tokenizers import Tokenizer
+
+Image.MAX_IMAGE_PIXELS = 400_000_000      # own archive, not untrusted input; stitched panoramas exceed Pillow's default
+ImageFile.LOAD_TRUNCATED_IMAGES = True    # old copies lost a few bytes at the end: keep the photo, not an error
 
 RECIPE_ID = "siglip2-large-patch16-384@1b426889/recipe-v1"
 IMAGE_SIZE = 384
@@ -31,6 +35,7 @@ TEXT_FILES = (TEXT_ENCODER, TOKEN_EMBEDDINGS, TOKENIZER)  # what embedding a tex
 RAW_EXTS = frozenset({".cr2", ".cr3", ".crw", ".nef", ".nrw", ".arw", ".srf", ".sr2", ".dng", ".raf", ".orf",
                        ".rw2", ".rwl", ".pef", ".srw", ".x3f", ".3fr", ".fff", ".iiq", ".erf", ".mef", ".mos", ".kdc",
                        ".dcr"})
+NOT_RAW = (b"\xff\xd8\xff", b"\x89PNG")   # JPEG, PNG: found under RAW names in real archives
 # PIL transpose that displays an image stored with the given EXIF orientation (same table as ImageOps.exif_transpose)
 TRANSPOSE = {2: Image.Transpose.FLIP_LEFT_RIGHT, 3: Image.Transpose.ROTATE_180, 4: Image.Transpose.FLIP_TOP_BOTTOM,
              5: Image.Transpose.TRANSPOSE, 6: Image.Transpose.ROTATE_270, 7: Image.Transpose.TRANSVERSE,
@@ -46,14 +51,24 @@ class RawPreview:
     taken_at: datetime | None     # LibRaw's capture time (EXIF DateTimeOriginal, naive wall-clock time)
 
 
+def is_raw(ext: str, data: bytes) -> bool:
+    """Decode as a camera RAW: a RAW extension, unless the bytes are really a JPEG or PNG."""
+    return ext.lower() in RAW_EXTS and not data.startswith(NOT_RAW)
+
+
 def open_raw_preview(source) -> RawPreview:
     import rawpy                  # optional dependency: only RAW files need it
     with rawpy.imread(source) as raw:
         size, flip = (raw.sizes.width, raw.sizes.height), raw.sizes.flip
-        taken_at = raw.other.timestamp or None
         try:
             thumb = raw.extract_thumb()
         except (rawpy.LibRawNoThumbnailError, rawpy.LibRawUnsupportedThumbnailError):
+            thumb = None
+        try:
+            taken_at = raw.other.timestamp or None   # rawpy unpacks the sensor data for this
+        except rawpy.LibRawError:                   # damaged sensor data: the camera's preview can still be whole
+            taken_at = None
+        if thumb is None:
             return RawPreview(Image.fromarray(raw.postprocess(half_size=True, use_camera_wb=True)), 1, size, taken_at)
     if thumb.format == rawpy.ThumbFormat.JPEG:
         image = Image.open(io.BytesIO(thumb.data))
