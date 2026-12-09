@@ -201,8 +201,22 @@ def test_group_picture_prefers_upright_faces():
     people = faces.People({"side": face("a", (0.1, 0.4, 0.9, 0.6)),     # big, but lying down
                            "up": face("b", (0.4, 0.1, 0.6, 0.5)),
                            "small": face("c", (0.4, 0.4, 0.5, 0.5))})
-    assert people.groups(sizes={"a": (100, 100), "b": (100, 100), "c": (100, 100)})[0].cover == "up"
-    assert people.groups(sizes={"a": (100, 500), "b": (500, 100), "c": (100, 100)})[0].cover == "side"  # pixels
+    square = {"a": (1000, 1000, ""), "b": (1000, 1000, ""), "c": (1000, 1000, "")}
+    assert people.groups(info=square)[0].cover == "up"
+    assert people.groups(info=square | {"a": (1000, 5000, ""), "b": (5000, 1000, "")})[0].cover == "side"  # pixels
+
+
+def test_group_picture_is_a_clear_face_newest_first():
+    """Not the biggest face: a whole, sure, big enough one, from the newest day, then the surest."""
+    face = lambda asset, box, score=0.9: faces.Face(asset, box, score, "c1", "", False)  # noqa: E731
+    people = faces.People({"cut": face("a", (0.0, 0.0, 0.7, 1.0)),           # biggest, but cut by the frame
+                           "unsure": face("b", (0.3, 0.2, 0.6, 0.8), 0.6),    # blurred, turned away or hidden
+                           "tiny": face("c", (0.45, 0.45, 0.5, 0.5)),
+                           "old": face("d", (0.3, 0.2, 0.6, 0.8), 0.95),
+                           "new": face("e", (0.3, 0.2, 0.6, 0.8), 0.81)})
+    dates = {"a": "2024-05-01", "b": "2024-05-01", "c": "2024-05-01", "d": "2010-01-01", "e": "2020-01-01T10:00:00"}
+    assert people.groups(info={k: (2000, 1500, d) for k, d in dates.items()})[0].cover == "new"
+    assert people.groups()[0].cover == "old"            # without photo sizes: the surest (none counts as clear)
 
 
 def test_a_failing_face_detector_never_costs_the_photo(tmp_path):

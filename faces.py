@@ -140,14 +140,21 @@ class Group:
     cover: str           # face id shown for the group
 
 
-def rank(face: Face, sizes: dict | None = None) -> tuple:
-    """Sort key for the face that shows a group, best last: confirmed, upright, then large and sure. A face box
-    wider than tall in the photo is a face on its side (lying down, or a photo stored sideways). sizes: asset id ->
-    (width, height) as displayed; without them the box's own proportions are used."""
-    w, h = (sizes or {}).get(face.asset_id) or (1, 1)
-    box = face.box
-    upright = (box[2] - box[0]) * (w or 1) <= (box[3] - box[1]) * (h or 1)
-    return face.confirmed, upright, face.score * _area(box)
+def rank(face: Face, info: dict | None = None) -> tuple:
+    """Sort key for the faces of a person, best last: confirmed, upright, clear, newest day, surest.
+    - Upright: a face box wider than tall in the photo is a face on its side (lying down, or a photo stored sideways).
+    - Clear: the whole face, inside the frame; big enough for a sharp close-up from the original and a legible icon
+      from the 512 px thumbnail; and a sure detection (the detector is surest of sharp, frontal, unhidden faces).
+      Biggest is not best: the biggest faces are mostly blurred or distorted close-ups and selfies.
+    info: asset id -> (width, height, taken_at) as displayed. Without it the box's own proportions decide upright,
+    and no face counts as clear."""
+    w, h, taken = (info or {}).get(face.asset_id) or (0, 0, "")
+    x1, y1, x2, y2 = face.box if len(face.box) == 4 else (0, 0, 0, 0)
+    upright = (x2 - x1) * (w or 1) <= (y2 - y1) * (h or 1)
+    side = max((x2 - x1) * w, (y2 - y1) * h)                       # pixels in the original
+    clear = (face.score >= 0.8 and side >= 160 and side * 512 / max(w, h) >= 40
+             and min(x1, y1) > 0.01 and max(x2, y2) < 0.99)
+    return face.confirmed, upright, clear, (taken or "")[:10], face.score
 
 
 class People:
@@ -237,9 +244,9 @@ class People:
                 votes[face.cluster][face.person] += 1
         return {c: v.most_common(1)[0][0] for c, v in votes.items()}
 
-    def groups(self, min_photos: int = MIN_GROUP, sizes: dict | None = None) -> list[Group]:
+    def groups(self, min_photos: int = MIN_GROUP, info: dict | None = None) -> list[Group]:
         """Named people (alphabetical), then unnamed clusters with at least min_photos photos (largest first).
-        The cover is the person's chosen face, else the best by rank() (sizes: see there)."""
+        The cover is the person's chosen face, else the best by rank() (info: see there)."""
         members = defaultdict(list)
         for face_id, face in self.faces.items():
             if face.person:
@@ -255,7 +262,7 @@ class People:
             if unnamed and photos < min_photos:
                 continue
             chosen = None if unnamed else self.covers.get(key[2:])
-            cover = chosen if chosen in ids else max(ids, key=lambda f: rank(faces[f], sizes))
+            cover = chosen if chosen in ids else max(ids, key=lambda f: rank(faces[f], info))
             groups.append(Group(key, "" if unnamed else self.names.get(key[2:], ""), tuple(ids), photos, cover))
         return sorted(groups, key=lambda g: (not g.name, g.name.casefold(), -g.photos, g.key))
 

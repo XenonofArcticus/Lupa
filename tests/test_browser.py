@@ -224,8 +224,10 @@ def test_people_duplicates_and_understood_queries_in_the_app(tmp_path, monkeypat
     ann = next(g for g in groups if window.people.faces[g.cover].box[0] < 0.5)
     page = window.people_page
     window.show_people_page()
+    monkeypatch.setattr(browser_gui, "SAMPLES", 1)              # faces are added a batch at a time...
     page.list.setCurrentItem(page.items[ann.key])               # the side panel: close-up, photo, more faces
-    assert page.panel.isVisible() and page.samples.count() == 3               # one face per photo
+    assert page.panel.isVisible() and page.samples.count() == 1
+    assert wait_for(lambda: page.samples.count() == 3)          # ...while they all fit: one face per photo
     assert wait_for(lambda: page.closeup.pixmap() is not None and not page.closeup.pixmap().isNull()
                     and not page.photo.pixmap().isNull())
     monkeypatch.setattr(browser_gui, "ask_name", lambda *a: "Ann")

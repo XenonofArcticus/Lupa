@@ -54,7 +54,7 @@ PIXMAP_CACHE_KB = 256 * 1024
 HISTORY = 50
 ANY_DATE = QDate(1800, 1, 1)
 FACE_ICON = 112
-CLOSEUP, PANEL, SAMPLES = 240, 360, 24   # People view side panel: close-up size, photo width, faces offered
+CLOSEUP, PANEL, SAMPLES = 240, 360, 24   # People view side panel: close-up size, photo width, faces added at a time
 
 
 # ── layout ───────────────────────────────────────────────────────────────────
@@ -464,9 +464,9 @@ class PeoplePage(QWidget):
 
     def __init__(self, theme: dict, parent=None):
         super().__init__(parent)
-        self.theme, self.gen, self.people, self.groups, self.sizes = theme, None, None, [], {}
+        self.theme, self.gen, self.people, self.groups, self.info = theme, None, None, [], {}
         self.token, self.items, self.crops = 0, {}, {}                     # crops: face id -> QIcon
-        self.group, self.face_id, self.preview_token, self.sample_items = None, "", 0, {}
+        self.group, self.face_id, self.preview_token, self.sample_items, self.sample_order = None, "", 0, {}, []
         self.list = _icon_list(FACE_ICON, 36, theme, selectionMode=QAbstractItemView.SelectionMode.ExtendedSelection)
         self.list.itemActivated.connect(lambda item: self.show_people.emit([item.data(Qt.ItemDataRole.UserRole)]))
         self.list.itemSelectionChanged.connect(self._selection)
@@ -490,6 +490,9 @@ class PeoplePage(QWidget):
         self.samples = _icon_list(56, 8, theme)
         self.samples.currentItemChanged.connect(
             lambda item, _: item is not None and self._show_face(item.data(Qt.ItemDataRole.UserRole)))
+        scroll = self.samples.verticalScrollBar()             # more faces as you scroll to the end...
+        scroll.valueChanged.connect(lambda value: value == scroll.maximum() and self._more_samples())
+        scroll.rangeChanged.connect(lambda _, top: top == 0 and self._more_samples())   # ...or once they all fit
         open_button = QPushButton("Open photo", toolTip="This photo full size, with everything known about it")
         open_button.clicked.connect(lambda: self.open_asset.emit(self.people.faces[self.face_id].asset_id))
         self.cover_button = QPushButton("Use as picture")
@@ -505,7 +508,8 @@ class PeoplePage(QWidget):
         side.addWidget(self.closeup, 0, Qt.AlignmentFlag.AlignHCenter)
         side.addWidget(self.photo)
         side.addLayout(buttons)
-        side.addWidget(QLabel("More of their faces (click one):"))
+        side.addWidget(QLabel("More of their faces, clearest first, one a day, newest first. Click one; scroll for "
+                              "more.", wordWrap=True))
         side.addWidget(self.samples, 1)
         body = QHBoxLayout()
         body.addWidget(self.list, 1)
@@ -537,14 +541,14 @@ class PeoplePage(QWidget):
             self._show_group(key)
 
     def set_people(self, gen: client.Generation, people: facelib.People, groups: list, editable: bool,
-                   sizes: dict | None = None):
-        """sizes: asset id -> (width, height), for choosing upright faces."""
+                   info: dict | None = None):
+        """info: asset id -> (width, height, taken_at), for ordering faces (facelib.rank)."""
         if gen is not self.gen:
             self.crops = {}
         covers = {g.key: g.cover for g in self.groups}      # selection follows faces: naming changes a group's key
         keep, current = {covers.get(k) for k in self.selected()} - {None}, self.list.currentItem()
         current = covers.get(current.data(Qt.ItemDataRole.UserRole)) if current is not None else None
-        self.gen, self.people, self.groups, self.sizes = gen, people, groups, sizes or {}
+        self.gen, self.people, self.groups, self.info = gen, people, groups, info or {}
         self.editable, self.token, self.group = editable, self.token + 1, None
         self.panel.hide()                                   # shown again below if a group stays selected
         named = sum(1 for g in groups if g.name)
@@ -579,29 +583,41 @@ class PeoplePage(QWidget):
         self.panel.setVisible(self.group is not None)
         self.samples.blockSignals(True)
         self.samples.clear()
-        self.sample_items = {}
+        self.sample_items, self.sample_order = {}, []
         if self.group is None:
             self.samples.blockSignals(False)
             return
         g, faces = self.group, self.people.faces
         self.title.setText(f"{g.name or 'Unnamed person'}  ·  {g.photos:,} photo{'s' if g.photos != 1 else ''}")
-        shown, seen = [g.cover], {faces[g.cover].asset_id}
-        for f in sorted(g.faces, key=lambda f: facelib.rank(faces[f], self.sizes), reverse=True):
-            if len(shown) == SAMPLES:
-                break
-            if faces[f].asset_id not in seen:
-                shown.append(f)
+        first, rest, seen, days = [g.cover], [], {faces[g.cover].asset_id}, {facelib.rank(faces[g.cover], self.info)[3]}
+        for r, f in sorted(((facelib.rank(faces[f], self.info), f) for f in g.faces), reverse=True):
+            if faces[f].asset_id not in seen:                # one face per photo, the best one a day first
                 seen.add(faces[f].asset_id)
-        for f in shown:
+                (rest if r[3] in days else first).append(f)
+                days.add(r[3])
+        self.sample_order = first + rest
+        self._more_samples()
+        self.samples.setCurrentRow(0)
+        self.samples.blockSignals(False)
+        self._show_face(g.cover)
+
+    def _more_samples(self):
+        batch = self.sample_order[self.samples.count():self.samples.count() + SAMPLES]
+        for f in batch:
             item = QListWidgetItem(self.crops.get(f) or QIcon(self.placeholder), "")
             item.setData(Qt.ItemDataRole.UserRole, f)
             self.samples.addItem(item)
             self.sample_items[f] = item
-        self.samples.setCurrentRow(0)
-        self.samples.blockSignals(False)
-        self.pool.start(partial(self._load_icons, self.gen, [("", f, faces[f]) for f in shown if f not in self.crops],
-                                self.token))
-        self._show_face(g.cover)
+        missing = [("", f, self.people.faces[f]) for f in batch if f not in self.crops]
+        if missing:
+            self.pool.start(partial(self._load_icons, self.gen, missing, self.token))
+        if batch:
+            QTimer.singleShot(0, self._fill_samples)
+
+    def _fill_samples(self):        # all fit (adding them did not change the scroll range): no scrolling to ask for more
+        self.samples.doItemsLayout()
+        if self.samples.verticalScrollBar().maximum() == 0:
+            self._more_samples()
 
     def _show_face(self, face_id: str):
         self.face_id, self.preview_token = face_id, self.preview_token + 1
@@ -855,7 +871,7 @@ class MainWindow(QMainWindow):
         self.gen, self.encoder, self.table, self.mode = None, None, None, ("browse",)
         self.limit, self.query_token, self.pending_query, self.loading_more = PAGE, 0, None, False
         self.encoder_loading, self.shown_token, self.raw_rows = False, -1, 0
-        self.dups, self.people, self.texts, self.paths, self.sizes = Duplicates(), None, {}, None, {}
+        self.dups, self.people, self.texts, self.paths, self.info = Duplicates(), None, {}, None, {}
         self.person_filter, self.parsed, self.place_names, self.groups = [], None, {}, []
         self.db = QThreadPool(self)
         self.db.setMaxThreadCount(1)                    # one catalog query at a time
@@ -1001,13 +1017,13 @@ class MainWindow(QMainWindow):
         if error is not None:
             self.statusBar().showMessage(f"People unavailable: {type(error).__name__}: {error}")
             return
-        self.people, self.groups, self.sizes, texts = result
+        self.people, self.groups, self.info, texts = result
         if texts is not None:
             self.texts = texts
         self._people_changed()
 
     def _people_changed(self):
-        self.people_page.set_people(self.gen, self.people, self.groups, self.edits_dir is not None, self.sizes)
+        self.people_page.set_people(self.gen, self.people, self.groups, self.edits_dir is not None, self.info)
         self._update_chips()
         if self.stack.currentWidget() is self.viewer and self.viewer.row:
             self.viewer.set_extra(self._details(self.viewer.row))
@@ -1328,12 +1344,12 @@ class MainWindow(QMainWindow):
         except OSError as e:
             QMessageBox.warning(self, "Lupa", f"Could not save the change in {self.edits_dir}: {e}")
             return
-        old, sizes = self.people, self.sizes
+        old, info = self.people, self.info
 
         def apply():                                      # a copy: a query may be reading the old one meanwhile
             people = copy.deepcopy(old)
             people.apply(ops)
-            return _indexed(people, sizes) + (None,)
+            return _indexed(people, info) + (None,)
         run_async(self.db, apply, self._edited)
 
     def _edited(self, result, error):
@@ -1364,15 +1380,15 @@ def _load_people(gen: client.Generation, edits_dir: Path | None):
     people = facelib.People.from_tables(gen.catalog.face_state(), gen.catalog.people_table())
     for _, ops in facelib.pending_edits(edits_dir):
         people.apply(ops)
-    t = gen.catalog.asset_columns(["asset_id", "width", "height"])
-    sizes = dict(zip(t["asset_id"].to_pylist(), zip(t["width"].to_pylist(), t["height"].to_pylist())))
-    return _indexed(people, sizes) + (gen.catalog.texts(),)
+    t = gen.catalog.asset_columns(["asset_id", "width", "height", "taken_at"])
+    info = dict(zip(t["asset_id"].to_pylist(), zip(*(t[c].to_pylist() for c in ("width", "height", "taken_at")))))
+    return _indexed(people, info) + (gen.catalog.texts(),)
 
 
-def _indexed(people: facelib.People, sizes: dict) -> tuple:
-    """(people, groups, sizes), with the per-photo index built: the slow parts (seconds at ~1M faces), off the UI."""
+def _indexed(people: facelib.People, info: dict) -> tuple:
+    """(people, groups, info), with the per-photo index built: the slow parts (seconds at ~1M faces), off the UI."""
     people.in_photo("")
-    return people, people.groups(sizes=sizes), sizes
+    return people, people.groups(info=info), info
 
 
 def _text_encoder(gen: client.Generation):
